@@ -7,6 +7,7 @@ using System.IO;
 using System.Linq;
 using System.Net.NetworkInformation;
 using System.Text;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -57,6 +58,75 @@ namespace WumetaxNetMonitor {
   }
  }
 
+ sealed class CornerPanel : Form {
+  readonly Label reading = new Label();
+  public CornerPanel(Action openMain) {
+   Text = "Wumetax 即時資訊";
+   FormBorderStyle = FormBorderStyle.FixedToolWindow;
+   StartPosition = FormStartPosition.Manual;
+   ShowInTaskbar = false;
+   TopMost = true;
+   ClientSize = new Size(280, 105);
+   BackColor = Color.FromArgb(20, 44, 36);
+   ForeColor = Color.White;
+   Font = new Font("Microsoft JhengHei UI", 9);
+   reading.Dock = DockStyle.Fill;
+   reading.Padding = new Padding(10, 7, 6, 4);
+   reading.AccessibleName = "即時流量與系統用量";
+   reading.DoubleClick += delegate { openMain(); };
+   Controls.Add(reading);
+   FormClosing += delegate(object sender, FormClosingEventArgs e) {
+    if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); }
+   };
+  }
+  protected override bool ShowWithoutActivation { get { return true; } }
+  public void Open() {
+   var area = Screen.FromPoint(Cursor.Position).WorkingArea;
+   Location = new Point(Math.Max(area.Left, area.Right - Width - 12),
+                        Math.Max(area.Top, area.Bottom - Height - 12));
+   Show();
+  }
+  public void UpdateReadings(string rates, string system, string total) {
+   reading.Text = rates + "\n" + system + "\n" + total;
+  }
+ }
+
+ sealed class SystemUsage {
+  [DllImport("kernel32.dll")]
+  static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
+
+  [StructLayout(LayoutKind.Sequential)]
+  struct MemoryStatus {
+   public uint Length, Load;
+   public ulong TotalPhysical, AvailablePhysical, TotalPageFile, AvailablePageFile,
+                TotalVirtual, AvailableVirtual, AvailableExtendedVirtual;
+  }
+
+  [DllImport("kernel32.dll")]
+  static extern bool GlobalMemoryStatusEx(ref MemoryStatus status);
+
+  long lastIdle, lastTotal;
+  public string Sample() {
+   long idle, kernel, user;
+   string cpu = "—", memory = "—";
+   if (GetSystemTimes(out idle, out kernel, out user)) {
+    long total = kernel + user;
+    if (lastTotal > 0 && total > lastTotal) {
+     double busy = 1.0 - (double)(idle - lastIdle) / (total - lastTotal);
+     cpu = (100 * Math.Max(0, Math.Min(1, busy))).ToString("0") + "%";
+    }
+    lastTotal = total;
+    lastIdle = idle;
+   }
+   var status = new MemoryStatus();
+   status.Length = (uint)Marshal.SizeOf(typeof(MemoryStatus));
+   if (GlobalMemoryStatusEx(ref status)) {
+    double used = (status.TotalPhysical - status.AvailablePhysical) / 1073741824.0;
+    memory = used.ToString("0.0") + " GB (" + status.Load + "%)";
+   }
+   return "CPU " + cpu + "   記憶體 " + memory;
+  }
+ }
  sealed class MonitorForm : Form {
   const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
   const string AllId = "ALL";
@@ -86,8 +156,13 @@ namespace WumetaxNetMonitor {
   string SettingsPath { get { return Path.Combine(dataDir, "settings.txt"); } }
   string HistoryPath { get { return Path.Combine(dataDir, "history.csv"); } }
 
+  readonly SystemUsage usage = new SystemUsage();
+  readonly Label system = new Label();
+  CornerPanel corner;
+
   public MonitorForm() {
-   Text = "Wumetax Net Monitor"; ClientSize = new Size(360, 300);
+   corner = new CornerPanel(ShowWindow);
+   Text = "Wumetax Net Monitor"; ClientSize = new Size(360, 324);
    FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false; StartPosition = FormStartPosition.CenterScreen;
    Font = new Font("Microsoft JhengHei UI", 9F); BackColor = Color.FromArgb(246, 250, 247);
    LoadSettings();
@@ -99,10 +174,14 @@ namespace WumetaxNetMonitor {
    status.SetBounds(16, 266, 140, 24); status.ForeColor = Color.DimGray;
    details.Text = "連線詳細資料"; details.SetBounds(224, 258, 120, 30); details.Click += ShowDetails;
    export.Text = "匯出"; export.SetBounds(160, 258, 56, 30); export.Click += ExportCsv;
-   Controls.AddRange(new Control[] { title, adapters, speed, graph, totals, status, export, details });
+   system.SetBounds(16, 296, 328, 22);
+   Controls.AddRange(new Control[] { title, adapters, speed, graph, totals, status, export, details, system });
 
    var menu = new ContextMenuStrip();
    menu.Items.Add("顯示視窗", null, delegate { ShowWindow(); });
+   menu.Items.Add("切換右下角即時資訊", null, delegate {
+    if (corner.Visible) corner.Hide(); else corner.Open();
+   });
    topItem = new ToolStripMenuItem("視窗置頂") { CheckOnClick = true, Checked = TopMost };
    topItem.CheckedChanged += delegate { TopMost = topItem.Checked; SaveSettings(); };
    bitsItem = new ToolStripMenuItem("以 bit/s 顯示（預設 Bytes/s）") { CheckOnClick = true, Checked = useBits };
@@ -121,7 +200,7 @@ namespace WumetaxNetMonitor {
    Resize += delegate { if (WindowState == FormWindowState.Minimized) Hide(); };
    FormClosing += delegate(object sender, FormClosingEventArgs e) {
     if (!quitting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); return; }
-    timer.Stop(); Persist(); SaveSettings(); tray.Visible = false; tray.Dispose();
+    timer.Stop(); corner.Dispose(); Persist(); SaveSettings(); tray.Visible = false; tray.Dispose();
    };
    RefreshAdapters(); timer.Interval = 1000; timer.Tick += Tick; timer.Start(); Tick(null, EventArgs.Empty);
   }
@@ -184,6 +263,15 @@ namespace WumetaxNetMonitor {
   }
 
   void Tick(object sender, EventArgs e) {
+   system.Text = usage.Sample();
+   try { ReadTraffic(); }
+   finally {
+    if (corner.Visible) corner.UpdateReadings(speed.Text, system.Text,
+      "今日 ↑ " + Format(todayUp) + "   ↓ " + Format(todayDown));
+   }
+  }
+
+  void ReadTraffic() {
    try {
     if (DateTime.Today != day) { AppendHistory(); day = DateTime.Today; todayUp = todayDown = 0; snapshots.Clear(); }
     var all = Active();
@@ -208,7 +296,7 @@ namespace WumetaxNetMonitor {
     totals.Text = "今日 ↑ " + Format(todayUp) + "   ↓ " + Format(todayDown) + "\n本次 ↑ " + Format(sessionUp) + "   ↓ " + Format(sessionDown) + "\n峰值 ↑ " + Rate(peakUp) + "   ↓ " + Rate(peakDown);
     status.Text = "每秒更新 · " + DateTime.Now.ToString("HH:mm:ss");
     if (now % 30000 < 1100) Persist();
-   } catch (Exception) { status.Text = "網卡讀取失敗，稍後重試"; snapshots.Clear(); }
+   } catch (Exception) { status.Text = "網卡讀取失敗，稍後重試"; speed.Text = "↑ —\n↓ —"; snapshots.Clear(); }
   }
 
   string Rate(double bytesPerSec) {
