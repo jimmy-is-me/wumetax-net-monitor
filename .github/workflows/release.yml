@@ -1,9 +1,10 @@
-name: release
+name: build and release
 on:
   push:
+    branches: [main]
     tags: ['v*']
 permissions:
-  contents: write
+  contents: read
 jobs:
   build:
     runs-on: windows-latest
@@ -12,12 +13,42 @@ jobs:
       - name: Build
         shell: pwsh
         run: ./build.ps1
-      - name: Zip
+      - name: Self tests
         shell: pwsh
-        run: Compress-Archive -Path dist/WumetaxNetMonitor.exe,README.md,LICENSE -DestinationPath WumetaxNetMonitor-${{ github.ref_name }}.zip
-      - uses: softprops/action-gh-release@v2
+        run: |
+          $p = Start-Process -FilePath ./dist/WumetaxNetMonitor.exe -ArgumentList '--self-test' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Self test failed: $($p.ExitCode)" }
+      - name: Archive
+        shell: pwsh
+        run: Compress-Archive -Path dist/WumetaxNetMonitor.exe,README.md,LICENSE -DestinationPath WumetaxNetMonitor-v0.6.0-rc.1.zip
+      - uses: actions/upload-artifact@v4
         with:
-          files: |
-            WumetaxNetMonitor-${{ github.ref_name }}.zip
+          name: WumetaxNetMonitor-test-build
+          path: |
             dist/WumetaxNetMonitor.exe
-          generate_release_notes: true
+            WumetaxNetMonitor-v0.6.0-rc.1.zip
+  release:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: WumetaxNetMonitor-test-build
+          path: release
+      - name: Publish verified test build
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $tag = 'v0.6.0-rc.1'
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) { Write-Host "Release already exists"; exit 0 }
+          $exe = Get-ChildItem release -Recurse -Filter WumetaxNetMonitor.exe | Select-Object -First 1
+          $zip = Get-ChildItem release -Recurse -Filter WumetaxNetMonitor-v0.6.0-rc.1.zip | Select-Object -First 1
+          if (!$exe -or !$zip) { throw "Missing build artifacts" }
+          gh release create $tag $exe.FullName $zip.FullName --target $env:GITHUB_SHA --prerelease --title "Wumetax Net Monitor v0.6.0-rc.1" --notes "Windows compile and automated self-tests passed. Desktop compatibility and performance still require real-device testing. See README for taskbar and per-process limitations."
+          if ($LASTEXITCODE -ne 0) { throw "Release failed" }

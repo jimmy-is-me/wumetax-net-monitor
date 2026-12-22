@@ -5,6 +5,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Net.NetworkInformation;
 using System.Text;
 using System.Runtime.InteropServices;
@@ -14,7 +15,8 @@ using Microsoft.Win32;
 
 namespace WumetaxNetMonitor {
  static class Program {
-  [STAThread] static void Main() {
+  [STAThread] static void Main(string[] args) {
+   if (args.Contains("--self-test")) { Environment.ExitCode = MonitorTests.Run(); return; }
    bool created;
    using (var mutex = new Mutex(true, "WumetaxNetMonitor.SingleInstance", out created)) {
     if (!created) { MessageBox.Show("Wumetax Net Monitor 已在執行，請從系統匣開啟。"); return; }
@@ -80,6 +82,17 @@ namespace WumetaxNetMonitor {
    };
   }
   protected override bool ShowWithoutActivation { get { return true; } }
+  public void Configure(bool dock, bool dark, int opacity, bool extra) {
+   FormBorderStyle = dock ? FormBorderStyle.None : FormBorderStyle.FixedToolWindow;
+   BackColor = dark ? Color.FromArgb(20,44,36) : Color.White;
+   ForeColor = dark ? Color.White : Color.FromArgb(20,44,36);
+   ClientSize = new Size(310, extra ? 94 : 58); Opacity = opacity / 100.0;
+  }
+  public void Reposition() {
+   var area = Screen.FromControl(this).WorkingArea;
+   Point p = new Point(Math.Max(area.Left,area.Right-Width-6),Math.Max(area.Top,area.Bottom-Height-2));
+   if (Location != p) Location = p;
+  }
   public void Open() {
    var area = Screen.FromPoint(Cursor.Position).WorkingArea;
    Location = new Point(Math.Max(area.Left, area.Right - Width - 12),
@@ -87,7 +100,7 @@ namespace WumetaxNetMonitor {
    Show();
   }
   public void UpdateReadings(string rates, string system, string total) {
-   reading.Text = rates + "\n" + system + "\n" + total;
+   reading.Text = String.Join("\n", new string[] {rates.Replace("\n","    "),system,total}.Where(x=>!String.IsNullOrEmpty(x)).ToArray());
   }
  }
 
@@ -143,7 +156,12 @@ namespace WumetaxNetMonitor {
   double peakUp, peakDown;
   DateTime day = DateTime.Today;
   string selectedId = "", selectedName = "", savedId = "";
-  bool quitting, updating, useBits;
+  bool quitting, updating, useBits, sampling;
+  int interval = 2000;
+  long lastSave;
+  bool panelEnabled, edgeMode = true, darkPanel = true, panelCpu = true, panelToday = false;
+  int panelOpacity = 100;
+  NetworkInterface[] activeCache = new NetworkInterface[0];
   ToolStripMenuItem topItem, bitsItem, autoItem;
   sealed class Snapshot { public long Up, Down, Ms; }
   sealed class Adapter {
@@ -162,7 +180,7 @@ namespace WumetaxNetMonitor {
 
   public MonitorForm() {
    corner = new CornerPanel(ShowWindow);
-   Text = "Wumetax Net Monitor"; ClientSize = new Size(360, 324);
+   Text = "Wumetax Net Monitor"; ClientSize = new Size(360, 406);
    FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false; StartPosition = FormStartPosition.CenterScreen;
    Font = new Font("Microsoft JhengHei UI", 9F); BackColor = Color.FromArgb(246, 250, 247);
    LoadSettings();
@@ -176,11 +194,15 @@ namespace WumetaxNetMonitor {
    export.Text = "匯出"; export.SetBounds(160, 258, 56, 30); export.Click += ExportCsv;
    system.SetBounds(16, 296, 328, 22);
    Controls.AddRange(new Control[] { title, adapters, speed, graph, totals, status, export, details, system });
+   AddButton("電腦硬體資訊", 16, 328, 158, delegate { HardwareReport.Open(this); });
+   AddButton("程序網路活動", 186, 328, 158, delegate { ProcessConnections.Open(this); });
+   AddButton("顯示設定", 16, 366, 158, delegate { ShowSettings(); });
+   AddButton("歷史流量", 186, 366, 158, delegate { ShowHistory(); });
 
    var menu = new ContextMenuStrip();
    menu.Items.Add("顯示視窗", null, delegate { ShowWindow(); });
    menu.Items.Add("切換右下角即時資訊", null, delegate {
-    if (corner.Visible) corner.Hide(); else corner.Open();
+    panelEnabled = !corner.Visible; ApplyPanel(); SaveSettings();
    });
    topItem = new ToolStripMenuItem("視窗置頂") { CheckOnClick = true, Checked = TopMost };
    topItem.CheckedChanged += delegate { TopMost = topItem.Checked; SaveSettings(); };
@@ -190,6 +212,9 @@ namespace WumetaxNetMonitor {
    autoItem.CheckedChanged += delegate { try { SetAutoStart(autoItem.Checked); } catch { MessageBox.Show("無法變更開機啟動設定。"); } };
    var opacityMenu = new ToolStripMenuItem("透明度");
    foreach (int p in new int[] { 100, 90, 80, 70, 50 }) { int pct = p; opacityMenu.DropDownItems.Add(pct + "%", null, delegate { Opacity = pct / 100.0; SaveSettings(); }); }
+   menu.Items.Add("電腦硬體資訊", null, delegate { HardwareReport.Open(this); });
+   menu.Items.Add("程序網路活動", null, delegate { ProcessConnections.Open(this); });
+   menu.Items.Add("顯示設定", null, delegate { ShowSettings(); });
    menu.Items.Add(topItem); menu.Items.Add(bitsItem); menu.Items.Add(autoItem); menu.Items.Add(opacityMenu);
    menu.Items.Add(new ToolStripSeparator());
    menu.Items.Add("重設峰值", null, delegate { peakUp = peakDown = 0; });
@@ -200,11 +225,34 @@ namespace WumetaxNetMonitor {
    Resize += delegate { if (WindowState == FormWindowState.Minimized) Hide(); };
    FormClosing += delegate(object sender, FormClosingEventArgs e) {
     if (!quitting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); return; }
-    timer.Stop(); corner.Dispose(); Persist(); SaveSettings(); tray.Visible = false; tray.Dispose();
+    timer.Stop(); timer.Dispose(); corner.Dispose(); Persist(); SaveSettings(); tray.Visible = false; tray.Dispose();
    };
-   RefreshAdapters(); timer.Interval = 1000; timer.Tick += Tick; timer.Start(); Tick(null, EventArgs.Empty);
+   timer.Interval = interval; timer.Tick += Tick; timer.Start(); Shown += delegate { ApplyPanel(); Tick(null, EventArgs.Empty); };
   }
 
+  void AddButton(string label,int x,int y,int width,EventHandler click) {
+   var b = new Button {Text=label}; b.SetBounds(x,y,width,32); b.Click+=click; Controls.Add(b);
+  }
+  void ApplyPanel() { corner.Configure(edgeMode,darkPanel,panelOpacity,panelCpu||panelToday); if(panelEnabled) {if(!corner.Visible) corner.Open(); if(edgeMode) corner.Reposition();} else corner.Hide(); }
+  void ShowSettings() {
+   using(var f=new Form {Text="顯示設定",ClientSize=new Size(380,365),StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,Font=Font}) {
+    var l=new FlowLayoutPanel {Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,Padding=new Padding(12),AutoScroll=true};
+    var enable=new CheckBox {Text="顯示即時資訊面板",Checked=panelEnabled,AutoSize=true};
+    var edge=new CheckBox {Text="貼齊工作列邊緣（非嵌入）",Checked=edgeMode,AutoSize=true};
+    var dark=new CheckBox {Text="深色面板",Checked=darkPanel,AutoSize=true};
+    var cpu=new CheckBox {Text="顯示 CPU / RAM",Checked=panelCpu,AutoSize=true};
+    var today=new CheckBox {Text="顯示今日流量",Checked=panelToday,AutoSize=true};
+    var bits=new CheckBox {Text="速度使用 bit/s",Checked=useBits,AutoSize=true};
+    var refresh=new ComboBox {DropDownStyle=ComboBoxStyle.DropDownList,Width=150}; refresh.Items.AddRange(new object[]{"1 秒","2 秒","5 秒"}); refresh.SelectedIndex=interval==1000?0:interval==5000?2:1;
+    var alpha=new NumericUpDown {Minimum=50,Maximum=100,Value=panelOpacity,Width=100};
+    var save=new Button {Text="儲存設定",Width=150,Height=32,DialogResult=DialogResult.OK};
+    l.Controls.AddRange(new Control[]{enable,edge,dark,cpu,today,bits,new Label{Text="更新間隔",AutoSize=true},refresh,new Label{Text="面板透明度 (%)",AutoSize=true},alpha,save}); f.Controls.Add(l); f.AcceptButton=save;
+    if(f.ShowDialog(this)!=DialogResult.OK)return;
+    panelEnabled=enable.Checked;edgeMode=edge.Checked;darkPanel=dark.Checked;panelCpu=cpu.Checked;panelToday=today.Checked;panelOpacity=(int)alpha.Value;useBits=bits.Checked;bitsItem.Checked=useBits;
+    interval=new int[]{1000,2000,5000}[refresh.SelectedIndex];timer.Interval=interval;snapshots.Clear();ApplyPanel();SaveSettings();
+   }
+  }
+  void ShowHistory(){Persist();ReportWindow.Open(this,"歷史流量（最近資料）",()=>Storage.History(dataDir));}
   void ShowWindow() { Show(); WindowState = FormWindowState.Normal; Activate(); }
 
   void LoadSettings() {
@@ -215,6 +263,13 @@ namespace WumetaxNetMonitor {
      var kv = line.Split(new char[] { '=' }, 2); if (kv.Length != 2) continue;
      if (kv[0] == "top") TopMost = kv[1] == "1";
      else if (kv[0] == "bits") useBits = kv[1] == "1";
+     else if (kv[0] == "interval") { int n; if (int.TryParse(kv[1], out n) && (n == 1000 || n == 2000 || n == 5000)) interval = n; }
+     else if (kv[0] == "panel") panelEnabled = kv[1] == "1";
+     else if (kv[0] == "edge") edgeMode = kv[1] == "1";
+     else if (kv[0] == "dark") darkPanel = kv[1] == "1";
+     else if (kv[0] == "cpu") panelCpu = kv[1] == "1";
+     else if (kv[0] == "today") panelToday = kv[1] == "1";
+     else if (kv[0] == "panelOpacity") { int n; if (int.TryParse(kv[1], out n) && n >= 50 && n <= 100) panelOpacity = n; }
      else if (kv[0] == "opacity") { double o; if (double.TryParse(kv[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out o) && o >= 0.3 && o <= 1) Opacity = o; }
      else if (kv[0] == "adapter") { try { savedId = Encoding.UTF8.GetString(Convert.FromBase64String(kv[1])); } catch { } }
     }
@@ -223,7 +278,7 @@ namespace WumetaxNetMonitor {
   void SaveSettings() {
    try {
     Directory.CreateDirectory(dataDir);
-    File.WriteAllLines(SettingsPath, new string[] { "top=" + (TopMost ? "1" : "0"), "bits=" + (useBits ? "1" : "0"), "opacity=" + Opacity.ToString(System.Globalization.CultureInfo.InvariantCulture), "adapter=" + Convert.ToBase64String(Encoding.UTF8.GetBytes(selectedId ?? "")) });
+    Storage.AtomicLines(SettingsPath, new string[] { "interval=" + interval, "panel=" + (panelEnabled ? 1 : 0), "edge=" + (edgeMode ? 1 : 0), "dark=" + (darkPanel ? 1 : 0), "cpu=" + (panelCpu ? 1 : 0), "today=" + (panelToday ? 1 : 0), "panelOpacity=" + panelOpacity, "top=" + (TopMost ? "1" : "0"), "bits=" + (useBits ? "1" : "0"), "opacity=" + Opacity.ToString(System.Globalization.CultureInfo.InvariantCulture), "adapter=" + Convert.ToBase64String(Encoding.UTF8.GetBytes(selectedId ?? "")) });
    } catch { }
   }
   static bool GetAutoStart() { try { using (var k = Registry.CurrentUser.OpenSubKey(RunKey)) { return k != null && k.GetValue("WumetaxNetMonitor") != null; } } catch { return false; } }
@@ -238,17 +293,18 @@ namespace WumetaxNetMonitor {
    return NetworkInterface.GetAllNetworkInterfaces().Where(n => n.NetworkInterfaceType != NetworkInterfaceType.Loopback && n.NetworkInterfaceType != NetworkInterfaceType.Tunnel && n.OperationalStatus == OperationalStatus.Up).ToArray();
   }
 
-  void RefreshAdapters() {
+  void RefreshAdapters(NetworkInterface[] list) {
    string keep = selectedId;
-   var list = Active();
    updating = true; adapters.Items.Clear();
    adapters.Items.Add(new Adapter(AllId, "全部網卡（合計）"));
    foreach (var n in list) adapters.Items.Add(new Adapter(n));
+   if (!String.IsNullOrEmpty(keep) && keep != AllId && !list.Any(n => n.Id == keep)) adapters.Items.Add(new Adapter(keep, selectedName));
    updating = false;
    int index = -1;
    for (int i = 0; i < adapters.Items.Count; i++) if (((Adapter)adapters.Items[i]).Id == keep) index = i;
    if (index < 0 && String.IsNullOrEmpty(keep)) for (int i = 0; i < adapters.Items.Count; i++) if (((Adapter)adapters.Items[i]).Id == savedId) index = i;
-   if (index < 0) index = list.Length > 0 ? 1 : 0;
+   if (index < 0 && !String.IsNullOrEmpty(savedId) && savedId != AllId && String.IsNullOrEmpty(keep)) { adapters.Items.Add(new Adapter(savedId,"上次使用網卡（未連線）")); index=adapters.Items.Count-1; }
+   if (index < 0) index = 0;
    adapters.SelectedIndex = index;
    if (index == adapters.SelectedIndex && ((Adapter)adapters.SelectedItem).Id != selectedId) AdapterChanged(null, EventArgs.Empty);
   }
@@ -262,41 +318,61 @@ namespace WumetaxNetMonitor {
    }
   }
 
-  void Tick(object sender, EventArgs e) {
-   system.Text = usage.Sample();
-   try { ReadTraffic(); }
-   finally {
-    if (corner.Visible) corner.UpdateReadings(speed.Text, system.Text,
-      "今日 ↑ " + Format(todayUp) + "   ↓ " + Format(todayDown));
-   }
+  sealed class Reading { public NetworkInterface Net; public long Up, Down; }
+  async void Tick(object sender, EventArgs e) {
+   if (sampling || IsDisposed || quitting) return;
+   sampling = true;
+   try {
+    var readings = await Task.Run(() => {
+     var rows = new List<Reading>();
+     foreach (var n in Active()) try {
+      var stat = n.GetIPStatistics();
+      rows.Add(new Reading { Net = n, Up = stat.BytesSent, Down = stat.BytesReceived });
+     } catch { }
+     return rows.ToArray();
+    });
+    if (IsDisposed || quitting) return;
+    system.Text = usage.Sample();
+    ReadTraffic(readings);
+    if (corner.Visible) {
+     corner.UpdateReadings(speed.Text, panelCpu ? system.Text : "", panelToday ? "今日 ↑ " + Format(todayUp) + "   ↓ " + Format(todayDown) : "");
+     if (edgeMode) corner.Reposition();
+    }
+   } catch { if (!IsDisposed) { status.Text = "讀取失敗，稍後重試"; snapshots.Clear(); speed.Text = "↑ —\n↓ —"; } }
+   finally { sampling = false; }
   }
 
-  void ReadTraffic() {
-   try {
-    if (DateTime.Today != day) { AppendHistory(); day = DateTime.Today; todayUp = todayDown = 0; snapshots.Clear(); }
-    var all = Active();
-    var shown = adapters.Items.Cast<Adapter>().Where(a => a.Net != null).Select(a => a.Id).ToArray();
-    if (!shown.SequenceEqual(all.Select(n => n.Id))) RefreshAdapters();
-    var targets = selectedId == AllId ? all : all.Where(n => n.Id == selectedId).ToArray();
-    if (targets.Length == 0) { speed.Text = "↑ —\n↓ —"; status.Text = "找不到已連線網卡"; return; }
-    long now = clock.ElapsedMilliseconds, du = 0, dd = 0; double seconds = 0; bool valid = false;
-    foreach (var n in targets) {
-     var s = n.GetIPv4Statistics(); long u = s.BytesSent, d = s.BytesReceived; Snapshot p;
-     if (snapshots.TryGetValue(n.Id, out p) && now > p.Ms && u >= p.Up && d >= p.Down) { du += u - p.Up; dd += d - p.Down; seconds = Math.Max(seconds, (now - p.Ms) / 1000.0); valid = true; }
-     snapshots[n.Id] = new Snapshot { Up = u, Down = d, Ms = now };
+  void ReadTraffic(Reading[] readings) {
+   if (DateTime.Today != day) {
+    Persist(); day = DateTime.Today; todayUp = todayDown = 0; snapshots.Clear(); LoadToday();
+   }
+   activeCache = readings.Select(r => r.Net).ToArray();
+   var shown = adapters.Items.Cast<Adapter>().Where(a => a.Net != null).Select(a => a.Id).ToArray();
+   if (adapters.Items.Count == 0 || !shown.SequenceEqual(activeCache.Select(n => n.Id))) RefreshAdapters(activeCache);
+   var targets = readings.Where(r => selectedId == AllId || r.Net.Id == selectedId).ToArray();
+   long now = clock.ElapsedMilliseconds, du = 0, dd = 0;
+   double ru = 0, rd = 0; bool valid = false;
+   var ids = new HashSet<string>(targets.Select(r => r.Net.Id));
+   foreach (string id in snapshots.Keys.Where(id => !ids.Contains(id)).ToArray()) snapshots.Remove(id);
+   foreach (var r in targets) {
+    Snapshot p;
+    if (snapshots.TryGetValue(r.Net.Id, out p) && Storage.ValidSample(p.Ms, now, interval, p.Up, r.Up, p.Down, r.Down)) {
+     long u = r.Up - p.Up, d = r.Down - p.Down;
+     double seconds = (now - p.Ms) / 1000.0;
+     du += u; dd += d; ru += u / seconds; rd += d / seconds; valid = true;
     }
-    if (valid && seconds > 0) {
-     double ru = du / seconds, rd = dd / seconds;
-     sessionUp += du; sessionDown += dd; todayUp += du; todayDown += dd;
-     peakUp = Math.Max(peakUp, ru); peakDown = Math.Max(peakDown, rd);
-     speed.Text = "↑ " + Rate(ru) + "\n↓ " + Rate(rd);
-     graph.Push(ru, rd);
-     string tip = "↑ " + Rate(ru) + "  ↓ " + Rate(rd); tray.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
-    } else speed.Text = "↑ —\n↓ —";
-    totals.Text = "今日 ↑ " + Format(todayUp) + "   ↓ " + Format(todayDown) + "\n本次 ↑ " + Format(sessionUp) + "   ↓ " + Format(sessionDown) + "\n峰值 ↑ " + Rate(peakUp) + "   ↓ " + Rate(peakDown);
-    status.Text = "每秒更新 · " + DateTime.Now.ToString("HH:mm:ss");
-    if (now % 30000 < 1100) Persist();
-   } catch (Exception) { status.Text = "網卡讀取失敗，稍後重試"; speed.Text = "↑ —\n↓ —"; snapshots.Clear(); }
+    snapshots[r.Net.Id] = new Snapshot { Up = r.Up, Down = r.Down, Ms = now };
+   }
+   if (valid) {
+    sessionUp += du; sessionDown += dd; todayUp += du; todayDown += dd;
+    peakUp = Math.Max(peakUp, ru); peakDown = Math.Max(peakDown, rd);
+    speed.Text = "↑ " + Rate(ru) + "\n↓ " + Rate(rd);
+    if (Visible) graph.Push(ru, rd);
+   } else speed.Text = "↑ —\n↓ —";
+   string tip = speed.Text.Replace("\n", "  "); tray.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
+   totals.Text = "今日 ↑ " + Format(todayUp) + "   ↓ " + Format(todayDown) + "\n本次 ↑ " + Format(sessionUp) + "   ↓ " + Format(sessionDown) + "\n峰值 ↑ " + Rate(peakUp) + "   ↓ " + Rate(peakDown);
+   status.Text = targets.Length == 0 ? "網路未連線" : (interval / 1000) + " 秒更新";
+   if (now - lastSave >= 30000) { lastSave = now; Persist(); }
   }
 
   string Rate(double bytesPerSec) {
@@ -307,10 +383,11 @@ namespace WumetaxNetMonitor {
   }
   static string Format(long value) { string[] units = { "B", "KB", "MB", "GB", "TB" }; double n = Math.Max(0, value); int i = 0; while (n >= 1024 && i < units.Length - 1) { n /= 1024; i++; } return n.ToString(i == 0 ? "0" : "0.0") + " " + units[i]; }
 
-  string StatePath { get { using (var sha = System.Security.Cryptography.SHA256.Create()) return Path.Combine(dataDir, Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(selectedId))).Replace("/", "_").Replace("+", "-") + ".txt"); } }
+  string LegacyStatePath { get { using (var sha = System.Security.Cryptography.SHA256.Create()) return Path.Combine(dataDir, Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(selectedId))).Replace("/", "_").Replace("+", "-") + ".txt"); } }
+  string StatePath { get { return Path.Combine(dataDir, "daily", day.ToString("yyyy-MM-dd"), Path.GetFileName(LegacyStatePath)); } }
   void LoadToday() {
    try {
-    var lines = File.ReadAllLines(StatePath);
+    var lines = File.ReadAllLines(File.Exists(StatePath) ? StatePath : LegacyStatePath);
     if (lines.Length >= 4 && lines[0] == day.ToString("yyyy-MM-dd") && Encoding.UTF8.GetString(Convert.FromBase64String(lines[1])) == selectedId) { long.TryParse(lines[2], out todayUp); long.TryParse(lines[3], out todayDown); }
    } catch { }
   }
@@ -318,7 +395,7 @@ namespace WumetaxNetMonitor {
    if (String.IsNullOrEmpty(selectedId)) return;
    try {
     Directory.CreateDirectory(dataDir);
-    File.WriteAllLines(StatePath, new string[] { day.ToString("yyyy-MM-dd"), Convert.ToBase64String(Encoding.UTF8.GetBytes(selectedId)), todayUp.ToString(), todayDown.ToString(), Convert.ToBase64String(Encoding.UTF8.GetBytes(selectedName ?? "")) });
+    Storage.AtomicLines(StatePath, new string[] { day.ToString("yyyy-MM-dd"), Convert.ToBase64String(Encoding.UTF8.GetBytes(selectedId)), todayUp.ToString(), todayDown.ToString(), Convert.ToBase64String(Encoding.UTF8.GetBytes(selectedName ?? "")) });
    } catch { status.Text = "無法儲存今日統計"; }
   }
   void AppendHistory() {
@@ -337,8 +414,8 @@ namespace WumetaxNetMonitor {
      if (dlg.ShowDialog(this) != DialogResult.OK) return;
      var sb = new StringBuilder("date,adapter,upload_bytes,download_bytes\r\n");
      if (File.Exists(HistoryPath)) foreach (var l in File.ReadAllLines(HistoryPath).Skip(1)) sb.AppendLine(l);
-     if (Directory.Exists(dataDir)) foreach (var f in Directory.GetFiles(dataDir, "*.txt")) {
-      var lines = File.ReadAllLines(f); if (lines.Length < 4) continue;
+     if (Directory.Exists(dataDir)) foreach (var f in Storage.ReportFiles(dataDir)) {
+      var lines = File.ReadAllLines(f); DateTime date; if (lines.Length < 4 || !DateTime.TryParseExact(lines[0], "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out date)) continue;
       string name = lines.Length >= 5 ? Encoding.UTF8.GetString(Convert.FromBase64String(lines[4])) : Encoding.UTF8.GetString(Convert.FromBase64String(lines[1]));
       sb.AppendLine(lines[0] + ",\"" + name.Replace("\"", "\"\"") + "\"," + lines[2] + "," + lines[3]);
      }
@@ -349,15 +426,16 @@ namespace WumetaxNetMonitor {
 
   void ShowDetails(object sender, EventArgs e) {
    try {
-    var n = Active().FirstOrDefault(x => x.Id == selectedId);
-    if (n == null) { MessageBox.Show(selectedId == AllId ? "合計模式沒有單一網卡詳細資料，請選擇特定網卡。" : "請先選擇已連線的網卡。"); return; }
+    var n = activeCache.FirstOrDefault(x => x.Id == selectedId);
+    if (n == null) { if(selectedId==AllId) { var list=activeCache; ReportWindow.Open(this,"全部網卡資訊（含 IP）",()=>String.Join("\r\n\r\n",list.Select(x=>{try{return x.Name+"\r\n"+x.Description+"\r\n"+x.Speed/1000000+" Mbps\r\n"+String.Join(", ",x.GetIPProperties().UnicastAddresses.Select(a=>a.Address.ToString()).ToArray());}catch{return x.Name+"：無法讀取";}}).ToArray())); } else MessageBox.Show("請先選擇已連線的網卡。"); return; }
     var ip = n.GetIPProperties(); var v4 = ip.UnicastAddresses.Where(x => x.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork).ToArray();
-    var stat = n.GetIPv4Statistics(); var mac = BitConverter.ToString(n.GetPhysicalAddress().GetAddressBytes());
+    var stat = n.GetIPStatistics(); var mac = BitConverter.ToString(n.GetPhysicalAddress().GetAddressBytes());
     var sb = new StringBuilder();
     sb.AppendLine("介面名稱： " + n.Name); sb.AppendLine("介面描述： " + n.Description); sb.AppendLine("連線類型： " + n.NetworkInterfaceType); sb.AppendLine("連線狀態： " + n.OperationalStatus);
     sb.AppendLine("連線速率： " + (n.Speed / 1000000.0).ToString("0.##") + " Mbps"); sb.AppendLine("實體位址： " + (mac.Length == 0 ? "—" : mac));
     sb.AppendLine("IPv4： " + (v4.Length == 0 ? "—" : String.Join(", ", v4.Select(x => x.Address.ToString()).ToArray())));
     sb.AppendLine("子網路遮罩： " + (v4.Length == 0 ? "—" : String.Join(", ", v4.Select(x => x.IPv4Mask == null ? "—" : x.IPv4Mask.ToString()).ToArray())));
+    sb.AppendLine("IPv6： " + String.Join(", ",ip.UnicastAddresses.Where(x=>x.Address.AddressFamily==System.Net.Sockets.AddressFamily.InterNetworkV6).Select(x=>x.Address.ToString()).ToArray()));
     sb.AppendLine("預設閘道： " + String.Join(", ", ip.GatewayAddresses.Select(x => x.Address.ToString()).ToArray()));
     sb.AppendLine("DNS： " + String.Join(", ", ip.DnsAddresses.Select(x => x.ToString()).ToArray()));
     sb.AppendLine("MTU： " + SafeMtu(ip));
@@ -366,7 +444,8 @@ namespace WumetaxNetMonitor {
     sb.AppendLine("錯誤封包（收/送）： " + stat.IncomingPacketsWithErrors + " / " + stat.OutgoingPacketsWithErrors);
     using (var f = new Form { Text = "連線詳細資料", StartPosition = FormStartPosition.CenterParent, ClientSize = new Size(560, 380), MinimizeBox = false }) {
      var box = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill, Font = Font, Text = sb.ToString() };
-     f.Controls.Add(box); box.Select(0, 0); f.ShowDialog(this);
+     var copy = new Button { Text = "複製連線資訊（含 IP / MAC）", Dock = DockStyle.Bottom, Height = 36 }; copy.Click += delegate { ReportWindow.Copy(box.Text); };
+     f.Controls.Add(box); f.Controls.Add(copy); box.Select(0, 0); f.ShowDialog(this);
     }
    } catch { MessageBox.Show("無法讀取網卡詳細資訊，請重新選擇網卡。"); }
   }

@@ -2,22 +2,26 @@
 
 Windows 繁體中文網路流量小工具。即時查看選定網卡的上傳與下載、網卡詳細資料，以及程式執行期間的流量統計。獨立製作，未使用 TrafficMonitor 原始碼。
 
-## v0.2.0：右下角即時資訊
+## v0.6.0-rc.1 測試版
 
-從 Windows 系統匣右鍵選擇「切換右下角即時資訊」。小面板會出現在目前滑鼠所在螢幕的右下角，顯示每秒上下傳、CPU 使用率、實體記憶體用量與當日流量。雙擊面板可開啟主視窗，再按同一選單項目可隱藏面板。主視窗也會顯示 CPU 與記憶體用量。
-
-這是獨立置頂視窗。Windows 工作列嵌入、CPU 頻率及各程序的流量明細尚未提供。流量會隨主視窗選擇的網卡更新，CPU 和記憶體則反映整台電腦。
+- 電腦資訊／複製給 AI：唯讀 WMI 查詢整機、主機板、BIOS、CPU、記憶體、GPU、磁碟及 SSD 介面。容量以 bytes 回報；空閒插槽和實際相容性須查原廠規格。報告不要求序號、UUID、IP、MAC 或帳號。
+- 顯示設定：啟用面板、貼齊工作區右下角、深淺色、透明度、CPU/RAM、今日流量、速度單位及 1/2/5 秒更新間隔（預設 2 秒）。
+- 背景網卡取樣：去除失效介面計數器、略過不可靠的長間隔與跨日取樣、多介面分別依實際間隔計算速度。隱藏主視窗時不重繪圖表。
+- 日期分開保存：舊版 settings.txt、原網卡統計及 history.csv 保留；同日舊紀錄按網卡遷入新 daily 子資料夾，CSV 匯出會排除已遷入的同日舊檔。
+- 程序網路連線：手動查看 TCP/UDP 端點、PID、程序名稱。可開啟 Windows 資源監視器的「網路」頁查看即時程序傳送與接收 B/s。**本工具未內建程序位元組計數或排行榜。**
+- 工作列相容性：面板貼齊工作區邊緣，不修改 Explorer、不注入 DLL，也不是工作列內嵌工具列。工作列真正嵌入尚未完成。
+- 測試版以 Windows GitHub Actions 編譯及基礎計數器／原子寫入自測為發布條件；Windows 10/11 桌面、多螢幕、DPI、長時間負載仍需實機測試。
 
 ## 系統需求
 
 - Windows 10 或 Windows 11，需具備 .NET Framework 4.7.2 或更新版本。
 - 執行無須管理員權限。需要至少一張已連線的實體或虛擬網卡。
-- 工作列嵌入和測量網際網路最大頻寬不屬於本版功能。
+- 工作列真正嵌入和測量網際網路最大頻寬不屬於本測試版功能。
 
 ## 使用方法
 
-1. 從 [GitHub Releases](https://github.com/jimmy-is-me/wumetax-net-monitor/releases/latest) 的 Assets 下載 WumetaxNetMonitor 版本 ZIP，解壓縮後執行 `WumetaxNetMonitor.exe`。也可依下方步驟自行編譯。
-2. 從上方選單選擇目前已連線網卡；程式每秒以計數器的差值和實際經過時間計算上下傳速率。第一個取樣顯示「—」。
+1. 從 [GitHub Releases](https://github.com/jimmy-is-me/wumetax-net-monitor/releases) 的 Assets 下載 WumetaxNetMonitor 版本 ZIP，解壓縮後執行 `WumetaxNetMonitor.exe`。也可依下方步驟自行編譯。
+2. 從上方選單選擇目前已連線網卡；程式按設定的間隔以計數器的差值和實際經過時間計算上下傳速率。第一個取樣顯示「—」。
 3. 點擊「連線詳細資料」查看 IPv4、子網路遮罩、閘道、MAC、連線速率與系統網卡累計傳輸量。這些資料可能包含隱私資訊，分享截圖前請自行遮蔽。
 4. 最小化或按右上角關閉會收至系統匣；雙擊系統匣圖示或右鍵選「顯示視窗」恢復。要完全結束，請右鍵系統匣圖示選「結束」。
 5. 系統匣右鍵可切換視窗置頂。右鍵選單也可調整透明度、切換 bit/s、重設峰值及開關登入後自動啟動。主視窗提供即時曲線、峰值與 CSV 匯出；選擇「全部網卡（合計）」會加總各介面，VPN 流量可能重複計入。
@@ -47,7 +51,7 @@ Windows 繁體中文網路流量小工具。即時查看選定網卡的上傳與
 .\build.ps1
 ```
 
-腳本使用 Windows 隨附的 .NET Framework C# 編譯器，輸出 `dist\WumetaxNetMonitor.exe`；不需下載第三方套件。請在支援的 Windows 環境測試。
+腳本使用 Windows 隨附的 .NET Framework C# 編譯器，輸出 `dist\WumetaxNetMonitor.exe`；不需下載第三方套件。可使用 `Start-Process .\dist\WumetaxNetMonitor.exe -ArgumentList '--self-test' -Wait -PassThru` 查看 ExitCode（0 為通過）。請在支援的 Windows 環境測試。
 
 ## 網站展示頁
 
