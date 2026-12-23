@@ -189,6 +189,9 @@ namespace WumetaxNetMonitor {
      foreach(Control c in panel.Controls)if(c.Bottom>panel.ClientSize.Height||c.Right>panel.ClientSize.Width)return 9;
      panel.Configure(true,true,100,true);if(panel.BackColor!=Color.FromArgb(36,39,46))return 10;
     }
+    if(!MonitorForm.FormatRate(1000,2,true).Contains("8.0 Kbps"))return 11;
+    if(!MonitorForm.FormatRate(1024,2,true).Contains("1.0 KB/s"))return 12;
+    var dual=MonitorForm.ComposePanelRates(1024,2048,2,true,false,true,true).Split('\n');if(dual.Length!=2||!dual[0].Contains("↑ 1.0 KB/s    ↓ 2.0 KB/s")||!dual[1].Contains("↑ 8.2 Kbps    ↓ 16.4 Kbps"))return 13;
     return 0;
    }catch{return 5;}finally{try{Directory.Delete(root,true);}catch{}}
   }

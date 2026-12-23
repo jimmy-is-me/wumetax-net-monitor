@@ -183,19 +183,19 @@ namespace WumetaxNetMonitor {
   readonly string dataDir = Branding.DataDirectory();
   readonly Dictionary<string, Snapshot> snapshots = new Dictionary<string, Snapshot>();
   long sessionUp, sessionDown, todayUp, todayDown;
-  double peakUp, peakDown;
+  double peakUp, peakDown, lastUp, lastDown; bool hasRate;
   DateTime day = DateTime.Today;
   string selectedId = "", selectedName = "", savedId = "";
-  bool quitting, updating, useBits, sampling;
+  bool quitting, updating, sampling;
+  int rateUnit=0;
   int interval = 2000;
   long lastSave;
   bool panelEnabled, edgeMode = true, darkPanel = false, panelCpu = true, panelToday = false;
   int panelOpacity = 100;
   int mainFont = 9, panelFont = 9, mainColor = Color.FromArgb(31,41,55).ToArgb();
-  bool embedMode, mainCompact, panelHorizontal, panelTips = true, swapRates, showUnitSpace = true;
-  readonly TaskbarWidget taskbar = new TaskbarWidget();
+  bool mainCompact, panelHorizontal = true, panelTips = true, swapRates, showUnitSpace = true;
   NetworkInterface[] activeCache = new NetworkInterface[0];
-  ToolStripMenuItem topItem, bitsItem, autoItem;
+  ToolStripMenuItem topItem, unitItem, autoItem;
   sealed class Snapshot { public long Up, Down, Ms; }
   sealed class Adapter {
    public NetworkInterface Net; public string Id, Name;
@@ -249,8 +249,8 @@ namespace WumetaxNetMonitor {
    });
    topItem = new ToolStripMenuItem("視窗置頂") { CheckOnClick = true, Checked = TopMost };
    topItem.CheckedChanged += delegate { TopMost = topItem.Checked; SaveSettings(); };
-   bitsItem = new ToolStripMenuItem("以 bit/s 顯示（預設 Bytes/s）") { CheckOnClick = true, Checked = useBits };
-   bitsItem.CheckedChanged += delegate { useBits = bitsItem.Checked; SaveSettings(); };
+   unitItem=new ToolStripMenuItem("網速單位");
+   RefreshUnitMenu();
    autoItem = new ToolStripMenuItem("開機自動啟動") { CheckOnClick = true, Checked = GetAutoStart() };
    autoItem.CheckedChanged += delegate { try { SetAutoStart(autoItem.Checked); } catch { MessageBox.Show("無法變更開機啟動設定。"); } };
    var opacityMenu = new ToolStripMenuItem("透明度");
@@ -258,7 +258,7 @@ namespace WumetaxNetMonitor {
    menu.Items.Add("電腦硬體資訊", null, delegate { HardwareReport.Open(this); });
    menu.Items.Add("程序網路活動", null, delegate { ProcessConnections.Open(this); });
    menu.Items.Add("顯示設定", null, delegate { ShowSettings(); });
-   menu.Items.Add(topItem); menu.Items.Add(bitsItem); menu.Items.Add(autoItem); menu.Items.Add(opacityMenu);
+   menu.Items.Add(topItem); menu.Items.Add(unitItem); menu.Items.Add(autoItem); menu.Items.Add(opacityMenu);
    menu.Items.Add(new ToolStripSeparator());
    menu.Items.Add("重設峰值", null, delegate { peakUp = peakDown = 0; });
    menu.Items.Add("開啟資料夾", null, delegate { try { Directory.CreateDirectory(dataDir); Process.Start(dataDir); } catch { } });
@@ -268,7 +268,7 @@ namespace WumetaxNetMonitor {
    Resize += delegate { if (WindowState == FormWindowState.Minimized) Hide(); };
    FormClosing += delegate(object sender, FormClosingEventArgs e) {
     if (!quitting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); return; }
-    timer.Stop(); timer.Dispose(); taskbar.Dispose(); corner.Dispose(); Persist(); SaveSettings(); tray.Visible = false; tray.Dispose();
+    timer.Stop(); timer.Dispose(); corner.Dispose(); Persist(); SaveSettings(); tray.Visible = false; tray.Dispose();
    };
    timer.Interval = interval; timer.Tick += Tick; timer.Start(); Shown += delegate { LayoutMain(); ApplyPanel(); Tick(null, EventArgs.Empty); };
   }
@@ -289,7 +289,7 @@ namespace WumetaxNetMonitor {
     string line=idx<lines.Length?lines[idx]:"—";int split=line.IndexOf(' ');
     bool down=line.StartsWith("下載")||line.StartsWith("↓");
     caption.Text=down?"↓ 下載":"↑ 上傳";caption.ForeColor=down?Color.FromArgb(37,99,190):Color.FromArgb(14,115,102);
-    value.Text=split>=0?line.Substring(split+1):line;
+    value.Text=(split>=0?line.Substring(split+1):line).Replace(" · ","\n");
    }
   }
   void ApplyMainStyle(){
@@ -310,6 +310,7 @@ namespace WumetaxNetMonitor {
    title.SetBounds(pad,y,inner,titleHeight);y+=titleHeight+gap;
    adapters.SetBounds(pad,y,inner,Math.Max(px(25),adapters.PreferredHeight));y+=adapters.Height+gap;
    int cardWidth=(inner-gap)/2, ch=TextRenderer.MeasureText("↑ 上傳",firstCaption.Font).Height,vh=TextRenderer.MeasureText("999.9 MB/s",firstValue.Font).Height;
+   if(rateUnit==2)vh*=2;
    int cardHeight=ch+vh+px(13);
    firstCard.SetBounds(pad,y,cardWidth,cardHeight);secondCard.SetBounds(pad+cardWidth+gap,y,inner-cardWidth-gap,cardHeight);
    foreach(var c in new[]{firstCaption,secondCaption})c.SetBounds(px(8),px(5),cardWidth-px(18),ch);
@@ -317,7 +318,7 @@ namespace WumetaxNetMonitor {
    y+=cardHeight+gap;
    graph.SetBounds(pad,y,inner,px(66));y+=graph.Height+gap;
    int rowHeight=TextRenderer.MeasureText("今日上傳 0.0 GB　下載 0.0 GB",statsFont).Height+px(2);
-   totals.SetBounds(pad,y,inner,rowHeight*(mainCompact?1:3));y+=totals.Height+px(4);
+   totals.SetBounds(pad,y,inner,rowHeight*(mainCompact?1:rateUnit==2?4:3));y+=totals.Height+px(4);
    system.SetBounds(pad,y,inner,rowHeight);y+=rowHeight+gap;
    int buttonH=px(29),bw=(inner-gap)/2;
    export.SetBounds(pad,y,bw,buttonH);details.SetBounds(pad+bw+gap,y,inner-bw-gap,buttonH);y+=buttonH+px(5);
@@ -325,11 +326,12 @@ namespace WumetaxNetMonitor {
    int fh=TextRenderer.MeasureText(footer.Text,footer.Font).Height;status.SetBounds(pad,y,inner/2,fh+px(3));footer.SetBounds(pad+inner/2,y,inner-inner/2,fh+px(3));footer.TextAlign=ContentAlignment.MiddleRight;
    ClientSize=new Size(width,y+fh+px(3)+pad);
   }
-  void ApplyPanel() { taskbar.Dispose(); corner.Configure(edgeMode,darkPanel,panelOpacity,panelCpu||panelToday); corner.SetReadingFont(panelFont); if(panelEnabled) { if (!embedMode || !taskbar.TryShow("↑ —   ↓ —",panelFont)) { if(!corner.Visible) corner.Open(); if(edgeMode) corner.Reposition(); } else corner.Hide(); } else corner.Hide(); }
+  void ApplyPanel(){corner.Configure(edgeMode,darkPanel,panelOpacity,panelCpu||panelToday);corner.SetReadingFont(panelFont);if(panelEnabled){if(!corner.Visible)corner.Open();corner.UpdateReadings(PanelRates(),panelCpu?system.Text:"",panelToday?"今日 ↑ "+Format(todayUp)+"   ↓ "+Format(todayDown):"");if(edgeMode)corner.Reposition();}else corner.Hide();}
+  void RefreshUnitMenu(){unitItem.DropDownItems.Clear();string[] names={"B/s（位元組）","bit/s（位元）","兩種單位同時顯示"};for(int i=0;i<names.Length;i++){int unit=i;var item=new ToolStripMenuItem(names[i]){Checked=rateUnit==i};item.Click+=delegate{rateUnit=unit;RefreshUnitMenu();UpdateSpeed();ApplyMainStyle();ApplyPanel();SaveSettings();};unitItem.DropDownItems.Add(item);}}
   void ShowSettings() {
    using(var f=new Form { Text="設定選項 · WUMETAX",Icon=Branding.AppIcon,ClientSize=new Size(560,475),StartPosition=FormStartPosition.CenterParent,MinimumSize=new Size(500,420),Font=Font }) {
     var tabs=new TabControl {Dock=DockStyle.Fill};
-    var main=new TabPage("主視窗"); var widget=new TabPage("工作列與面板"); var general=new TabPage("一般設定");
+    var main=new TabPage("主視窗"); var widget=new TabPage("浮動面板"); var general=new TabPage("一般設定");
     tabs.TabPages.AddRange(new[]{main,widget,general});
     var a=Branding.Options(main); var b=Branding.Options(widget); var c=Branding.Options(general);
     var compact=Branding.Check(a,"簡潔模式（只顯示上傳、下載及今日）",mainCompact);
@@ -338,10 +340,10 @@ namespace WumetaxNetMonitor {
     var top=Branding.Check(a,"主視窗保持置頂",TopMost);
     var size=Branding.Number(a,"主視窗字體大小",8,13,mainFont);
     var color=Branding.ColorButton(a,"文字色彩",Color.FromArgb(mainColor));
-    var bits=Branding.Check(a,"網速單位使用 bit/s（取消為 B/s）",useBits);
+    a.Controls.Add(new Label{Text="網速單位（主視窗及浮動面板）",AutoSize=true});
+    var units=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=245};units.Items.AddRange(new object[]{"B/s（位元組）","bit/s（位元）","B/s + bit/s（同時顯示）"});units.SelectedIndex=rateUnit;a.Controls.Add(units);
     var enable=Branding.Check(b,"啟用即時資訊面板",panelEnabled);
-    var embed=Branding.Check(b,"嘗試真正嵌入工作列（實驗性，無空間時回退）",embedMode);
-    var edge=Branding.Check(b,"回退面板貼齊工作區邊緣",edgeMode);
+    var edge=Branding.Check(b,"面板貼齊工作區邊緣",edgeMode);
     var dark=Branding.Check(b,"深灰浮動面板（取消為白色）",darkPanel);
     var cpu=Branding.Check(b,"顯示 CPU / RAM（浮動面板）",panelCpu);
     var today=Branding.Check(b,"顯示今日流量（浮動面板）",panelToday);
@@ -356,13 +358,12 @@ namespace WumetaxNetMonitor {
     var folder=new Button{Text="開啟資料資料夾",Width=180,Height=30};folder.Click+=delegate{try{Directory.CreateDirectory(dataDir);Process.Start(dataDir);}catch{}};c.Controls.Add(folder);
     var updates=new Button{Text="查看 GitHub 最新版本",Width=180,Height=30};updates.Click+=delegate{Branding.Launch("https://github.com/jimmy-is-me/wumetax-net-monitor/releases");};c.Controls.Add(updates);
     c.Controls.Add(new Label{Text="便攜模式：同一資料夾建立 portable.flag，再重新啟動。舊資料留在原位置，可手動複製。",AutoSize=true,MaximumSize=new Size(485,0)});
-    c.Controls.Add(new Label{Text="工作列狀態："+(taskbar.Embedded?"已內嵌":embedMode?"無相容空間，使用浮動面板":"未啟用內嵌"),AutoSize=true,MaximumSize=new Size(485,0)});
     var actions=new FlowLayoutPanel{Dock=DockStyle.Bottom,Height=44,FlowDirection=FlowDirection.RightToLeft,Padding=new Padding(5)};
     var ok=new Button{Text="確定",Width=95,Height=30};var cancel=new Button{Text="取消",Width=95,Height=30,DialogResult=DialogResult.Cancel};var apply=new Button{Text="套用",Width=95,Height=30};
     Action commit=delegate {
      mainCompact=compact.Checked;swapRates=swap.Checked;showUnitSpace=space.Checked;TopMost=top.Checked;topItem.Checked=top.Checked;
-     mainFont=(int)size.Value;mainColor=color.BackColor.ToArgb();useBits=bits.Checked;bitsItem.Checked=useBits;
-     panelEnabled=enable.Checked;embedMode=embed.Checked;edgeMode=edge.Checked;darkPanel=dark.Checked;panelCpu=cpu.Checked;panelToday=today.Checked;panelHorizontal=horizontal.Checked;panelTips=tips.Checked;
+     mainFont=(int)size.Value;mainColor=color.BackColor.ToArgb();rateUnit=units.SelectedIndex;RefreshUnitMenu();UpdateSpeed();
+     panelEnabled=enable.Checked;edgeMode=edge.Checked;darkPanel=dark.Checked;panelCpu=cpu.Checked;panelToday=today.Checked;panelHorizontal=horizontal.Checked;panelTips=tips.Checked;
      panelFont=(int)font2.Value;panelOpacity=(int)alpha.Value;interval=new int[]{1000,2000,5000}[refresh.SelectedIndex];timer.Interval=interval;snapshots.Clear();
      try{SetAutoStart(auto.Checked);autoItem.Checked=auto.Checked;}catch{MessageBox.Show("無法儲存自動啟動設定。");}
      ApplyMainStyle();ApplyPanel();SaveSettings();
@@ -381,10 +382,11 @@ namespace WumetaxNetMonitor {
     foreach (var line in File.ReadAllLines(SettingsPath)) {
      var kv = line.Split(new char[] { '=' }, 2); if (kv.Length != 2) continue;
      if (kv[0] == "top") TopMost = kv[1] == "1";
-     else if (kv[0] == "bits") useBits = kv[1] == "1";
+     else if (kv[0] == "bits" && rateUnit==0) rateUnit = kv[1]=="1"?1:0;
+     else if(kv[0]=="rateUnit"){int n;if(int.TryParse(kv[1],out n)&&n>=0&&n<=2)rateUnit=n;}
      else if (kv[0] == "interval") { int n; if (int.TryParse(kv[1], out n) && (n == 1000 || n == 2000 || n == 5000)) interval = n; }
      else if (kv[0] == "panel") panelEnabled = kv[1] == "1";
-     else if(kv[0]=="embed")embedMode=kv[1]=="1"; else if(kv[0]=="compact")mainCompact=kv[1]=="1"; else if(kv[0]=="horizontal")panelHorizontal=kv[1]=="1"; else if(kv[0]=="tips")panelTips=kv[1]=="1"; else if(kv[0]=="swap")swapRates=kv[1]=="1"; else if(kv[0]=="space")showUnitSpace=kv[1]=="1";
+     else if(kv[0]=="compact")mainCompact=kv[1]=="1"; else if(kv[0]=="horizontal")panelHorizontal=kv[1]=="1"; else if(kv[0]=="tips")panelTips=kv[1]=="1"; else if(kv[0]=="swap")swapRates=kv[1]=="1"; else if(kv[0]=="space")showUnitSpace=kv[1]=="1";
      else if(kv[0]=="mainFont"){int n;if(int.TryParse(kv[1],out n)&&n>=8&&n<=13)mainFont=n;} else if(kv[0]=="panelFont"){int n;if(int.TryParse(kv[1],out n)&&n>=8&&n<=12)panelFont=n;} else if(kv[0]=="mainColor"){int n;if(int.TryParse(kv[1],out n))mainColor=n;}
      else if (kv[0] == "edge") edgeMode = kv[1] == "1";
      else if (kv[0] == "dark") darkPanel = kv[1] == "1";
@@ -399,7 +401,7 @@ namespace WumetaxNetMonitor {
   void SaveSettings() {
    try {
     Directory.CreateDirectory(dataDir);
-    Storage.AtomicLines(SettingsPath, new string[] { "embed="+(embedMode?1:0),"compact="+(mainCompact?1:0),"horizontal="+(panelHorizontal?1:0),"tips="+(panelTips?1:0),"swap="+(swapRates?1:0),"space="+(showUnitSpace?1:0),"mainFont="+mainFont,"panelFont="+panelFont,"mainColor="+mainColor,"interval=" + interval, "panel=" + (panelEnabled ? 1 : 0), "edge=" + (edgeMode ? 1 : 0), "dark=" + (darkPanel ? 1 : 0), "cpu=" + (panelCpu ? 1 : 0), "today=" + (panelToday ? 1 : 0), "panelOpacity=" + panelOpacity, "top=" + (TopMost ? "1" : "0"), "bits=" + (useBits ? "1" : "0"), "opacity=" + Opacity.ToString(System.Globalization.CultureInfo.InvariantCulture), "adapter=" + Convert.ToBase64String(Encoding.UTF8.GetBytes(selectedId ?? "")) });
+    Storage.AtomicLines(SettingsPath, new string[] { "rateUnit="+rateUnit,"compact="+(mainCompact?1:0),"horizontal="+(panelHorizontal?1:0),"tips="+(panelTips?1:0),"swap="+(swapRates?1:0),"space="+(showUnitSpace?1:0),"mainFont="+mainFont,"panelFont="+panelFont,"mainColor="+mainColor,"interval=" + interval, "panel=" + (panelEnabled ? 1 : 0), "edge=" + (edgeMode ? 1 : 0), "dark=" + (darkPanel ? 1 : 0), "cpu=" + (panelCpu ? 1 : 0), "today=" + (panelToday ? 1 : 0), "panelOpacity=" + panelOpacity, "top=" + (TopMost ? "1" : "0"), "bits=" + (rateUnit==1 ? "1" : "0"), "opacity=" + Opacity.ToString(System.Globalization.CultureInfo.InvariantCulture), "adapter=" + Convert.ToBase64String(Encoding.UTF8.GetBytes(selectedId ?? "")) });
    } catch { }
   }
   static bool GetAutoStart() { try { using (var k = Registry.CurrentUser.OpenSubKey(RunKey)) { return k != null && k.GetValue("WumetaxNetMonitor") != null; } } catch { return false; } }
@@ -435,7 +437,7 @@ namespace WumetaxNetMonitor {
    var a = (Adapter)adapters.SelectedItem;
    if (a.Id != selectedId) {
     Persist(); selectedId = a.Id; selectedName = a.Name; snapshots.Clear(); graph.Clear();
-    sessionUp = sessionDown = todayUp = todayDown = 0; peakUp = peakDown = 0; LoadToday(); SaveSettings();
+    sessionUp = sessionDown = todayUp = todayDown = 0; peakUp = peakDown = 0; hasRate=false;UpdateSpeed();LoadToday(); SaveSettings();
    }
   }
 
@@ -455,12 +457,11 @@ namespace WumetaxNetMonitor {
     if (IsDisposed || quitting) return;
     system.Text = usage.Sample();
     ReadTraffic(readings);
-    if(panelEnabled && embedMode) { bool embedded=taskbar.TryShow(speed.Text.Replace("上傳","↑").Replace("下載","↓"),panelFont); if(embedded)corner.Hide(); else if(!corner.Visible)corner.Open(); status.Text=embedded?"工作列已內嵌":"工作列回退面板"; }
     if (corner.Visible) {
-     corner.UpdateReadings(panelHorizontal ? speed.Text.Replace("\n","    ") : speed.Text, panelCpu ? system.Text : "", panelToday ? "今日 ↑ " + Format(todayUp) + "   ↓ " + Format(todayDown) : "");
+     corner.UpdateReadings(PanelRates(), panelCpu ? system.Text : "", panelToday ? "今日 ↑ " + Format(todayUp) + "   ↓ " + Format(todayDown) : "");
      if (edgeMode) corner.Reposition();
     }
-   } catch { if (!IsDisposed) { status.Text = "讀取失敗，稍後重試"; snapshots.Clear(); speed.Text = "↑ —\n↓ —"; } }
+   } catch { if (!IsDisposed) { status.Text = "讀取失敗，稍後重試"; snapshots.Clear(); hasRate=false;UpdateSpeed(); } }
    finally { sampling = false; }
   }
 
@@ -488,20 +489,30 @@ namespace WumetaxNetMonitor {
    if (valid) {
     sessionUp += du; sessionDown += dd; todayUp += du; todayDown += dd;
     peakUp = Math.Max(peakUp, ru); peakDown = Math.Max(peakDown, rd);
-    speed.Text = swapRates ? "下載 " + Rate(rd) + "\n上傳 " + Rate(ru) : "上傳 " + Rate(ru) + "\n下載 " + Rate(rd);
+    lastUp=ru;lastDown=rd;hasRate=true;UpdateSpeed();
     if (Visible) graph.Push(ru, rd);
-   } else speed.Text = "↑ —\n↓ —";
+   } else {hasRate=false;UpdateSpeed();}
    string tip = panelTips ? speed.Text.Replace("\n", "  ") : "Wumetax Net Monitor"; tray.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
-   totals.Text = "今日上傳 " + Format(todayUp) + "　下載 " + Format(todayDown) + (mainCompact ? "" : "\n本次上傳 " + Format(sessionUp) + "　下載 " + Format(sessionDown) + "\n最高速率 ↑ " + Rate(peakUp) + "　↓ " + Rate(peakDown));
+   totals.Text = "今日上傳 " + Format(todayUp) + "　下載 " + Format(todayDown) + (mainCompact ? "" : "\n本次上傳 " + Format(sessionUp) + "　下載 " + Format(sessionDown) + "\n最高速率 ↑ " + FormatRate(peakUp,rateUnit==1?1:0,showUnitSpace) + "　↓ " + FormatRate(peakDown,rateUnit==1?1:0,showUnitSpace) + (rateUnit==2?"\n最高速率 ↑ "+FormatRate(peakUp,1,showUnitSpace)+"　↓ "+FormatRate(peakDown,1,showUnitSpace):""));
    status.Text = targets.Length == 0 ? "網路未連線" : (interval / 1000) + " 秒更新";
    if (now - lastSave >= 30000) { lastSave = now; Persist(); }
   }
 
-  string Rate(double bytesPerSec) {
-   if (!useBits) { var value=Format((long)bytesPerSec)+"/s"; return showUnitSpace?value:value.Replace(" ",""); }
-   string[] u = { "bps", "Kbps", "Mbps", "Gbps" }; double n = Math.Max(0, bytesPerSec * 8); int i = 0;
-   while (n >= 1000 && i < u.Length - 1) { n /= 1000; i++; }
-   return n.ToString(i == 0 ? "0" : "0.0") + (showUnitSpace?" ":"") + u[i];
+  void UpdateSpeed(){string u=hasRate?Rate(lastUp):"—",d=hasRate?Rate(lastDown):"—";speed.Text=swapRates?"下載 "+d+"\n上傳 "+u:"上傳 "+u+"\n下載 "+d;}
+  string PanelRates(){return ComposePanelRates(lastUp,lastDown,rateUnit,showUnitSpace,swapRates,panelHorizontal,hasRate);}
+  internal static string ComposePanelRates(double up,double down,int unit,bool space,bool swap,bool horizontal,bool valid){
+   Func<double,int,string> fmt=(v,m)=>valid?FormatRate(v,m,space):"—";
+   Func<int,string> row=m=>{string u="↑ "+fmt(up,m),d="↓ "+fmt(down,m);return swap?d+"    "+u:u+"    "+d;};
+   if(horizontal)return unit==2?row(0)+"\n"+row(1):row(unit);
+   string a="↑ "+fmt(up,unit),b="↓ "+fmt(down,unit);return swap?b+"\n"+a:a+"\n"+b;
+  }
+  string Rate(double bytesPerSec){return FormatRate(bytesPerSec,rateUnit,showUnitSpace);}
+  internal static string FormatRate(double bytesPerSec,int mode,bool space){
+   if(mode==2)return FormatRate(bytesPerSec,0,space)+" · "+FormatRate(bytesPerSec,1,space);
+   if(mode==0){var value=Format((long)bytesPerSec)+"/s";return space?value:value.Replace(" ","");}
+   string[] u={"bps","Kbps","Mbps","Gbps"};double n=Math.Max(0,bytesPerSec*8);int i=0;
+   while(n>=1000&&i<u.Length-1){n/=1000;i++;}
+   return n.ToString(i==0?"0":"0.0")+(space?" ":"")+u[i];
   }
   static string Format(long value) { string[] units = { "B", "KB", "MB", "GB", "TB" }; double n = Math.Max(0, value); int i = 0; while (n >= 1024 && i < units.Length - 1) { n /= 1024; i++; } return n.ToString(i == 0 ? "0" : "0.0") + " " + units[i]; }
 
