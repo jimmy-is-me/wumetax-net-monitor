@@ -39,15 +39,15 @@ namespace WumetaxNetMonitor {
   protected override void OnPaint(PaintEventArgs e) {
    var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
    g.Clear(Color.White);
-   using (var border = new Pen(Color.FromArgb(220, 228, 222))) g.DrawRectangle(border, 0, 0, Width - 1, Height - 1);
+   using (var border = new Pen(Color.FromArgb(224, 228, 234))) g.DrawRectangle(border, 0, 0, Width - 1, Height - 1);
    double peak = 1024;
    foreach (var v in up) peak = Math.Max(peak, v);
    foreach (var v in down) peak = Math.Max(peak, v);
-   using (var grid = new Pen(Color.FromArgb(238, 242, 239))) { g.DrawLine(grid, 0, Height / 2, Width, Height / 2); }
-   Draw(g, down, peak, Color.FromArgb(40, 120, 76));
-   Draw(g, up, peak, Color.FromArgb(220, 120, 40));
+   using (var grid = new Pen(Color.FromArgb(238, 240, 243))) { g.DrawLine(grid, 0, Height / 2, Width, Height / 2); }
+   Draw(g, down, peak, Color.FromArgb(37, 99, 235));
+   Draw(g, up, peak, Color.FromArgb(14, 128, 112));
    using (var f = new Font("Microsoft JhengHei UI", 7F)) using (var b = new SolidBrush(Color.Gray)) {
-    g.DrawString("綠=下載  橘=上傳", f, b, Width - 90, 1);
+    g.DrawString("藍：下載  青：上傳", f, b, Math.Max(2, Width - 106), 2);
    }
   }
   void Draw(Graphics g, List<double> data, double peak, Color color) {
@@ -63,48 +63,74 @@ namespace WumetaxNetMonitor {
  sealed class CornerPanel : Form {
   readonly Label reading = new Label();
   readonly LinkLabel brand = Branding.Link();
+  readonly Font footerFont = new Font("Microsoft JhengHei UI", 8F);
+  Font ownedFont;
+  bool dark;
   public CornerPanel(Action openMain) {
-   Text = "Wumetax 即時資訊";
-   FormBorderStyle = FormBorderStyle.FixedToolWindow;
-   StartPosition = FormStartPosition.Manual;
-   ShowInTaskbar = false;
-   TopMost = true;
-   ClientSize = new Size(280, 105);
-   BackColor = Color.FromArgb(20, 44, 36);
-   ForeColor = Color.White;
-   Font = new Font("Microsoft JhengHei UI", 9);
-   reading.Dock = DockStyle.Fill;
-   reading.Padding = new Padding(10, 7, 6, 4);
-   reading.AccessibleName = "即時流量與系統用量";
+   Text = "Wumetax 即時資訊"; FormBorderStyle = FormBorderStyle.None;
+   AutoScaleMode = AutoScaleMode.None; StartPosition = FormStartPosition.Manual;
+   ShowInTaskbar = false; TopMost = true;
+   BackColor = Color.White; ForeColor = Color.FromArgb(31,41,55);
+   Font = new Font("Microsoft JhengHei UI",9);
+   reading.TextAlign = ContentAlignment.MiddleLeft; reading.AccessibleName = "即時流量與系統用量";
    reading.DoubleClick += delegate { openMain(); };
-   Controls.Add(reading); brand.Dock = DockStyle.Bottom; brand.Height = 19; Controls.Add(brand);
+   brand.Font = footerFont; brand.TextAlign = ContentAlignment.MiddleRight;
+   brand.LinkBehavior = LinkBehavior.HoverUnderline;
+   Controls.Add(reading); Controls.Add(brand);
+   reading.Text = "↑ —\n↓ —"; ResizeToContent();
    FormClosing += delegate(object sender, FormClosingEventArgs e) {
-    if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); }
+    if(e.CloseReason==CloseReason.UserClosing){e.Cancel=true;Hide();}
    };
   }
   protected override bool ShowWithoutActivation { get { return true; } }
-  public void Configure(bool dock, bool dark, int opacity, bool extra) {
-   FormBorderStyle = dock ? FormBorderStyle.None : FormBorderStyle.FixedToolWindow;
-   BackColor = dark ? Color.FromArgb(20,44,36) : Color.White;
-   ForeColor = dark ? Color.White : Color.FromArgb(20,44,36);
-   brand.LinkColor = dark ? Color.FromArgb(166,232,192) : Color.FromArgb(33,110,70); ClientSize = new Size(340, extra ? 148 : 90); Opacity = opacity / 100.0;
+  public void Configure(bool dock,bool isDark,int opacity,bool extra) {
+   dark=isDark; FormBorderStyle=dock?FormBorderStyle.None:FormBorderStyle.FixedToolWindow;
+   BackColor=dark?Color.FromArgb(36,39,46):Color.White;
+   ForeColor=dark?Color.FromArgb(242,244,248):Color.FromArgb(31,41,55);
+   reading.ForeColor=ForeColor;
+   brand.LinkColor=dark?Color.FromArgb(194,204,218):Color.FromArgb(85,99,118);
+   brand.ActiveLinkColor=dark?Color.White:Color.FromArgb(31,41,55);
+   Opacity=opacity/100.0; ResizeToContent(); Invalidate();
   }
-  Font ownedFont;
-  public void SetReadingFont(int size) { if(reading.Font.Size!=size) { var old=ownedFont; ownedFont=new Font("Microsoft JhengHei UI",size); reading.Font=ownedFont; if(old!=null)old.Dispose(); } }
-  protected override void Dispose(bool disposing){if(disposing&&ownedFont!=null){reading.Font=Font;ownedFont.Dispose();ownedFont=null;}base.Dispose(disposing);}
-  public void Reposition() {
-   var area = Screen.FromControl(this).WorkingArea;
-   Point p = new Point(Math.Max(area.Left,area.Right-Width-6),Math.Max(area.Top,area.Bottom-Height-2));
-   if (Location != p) Location = p;
+  public void SetReadingFont(int size) {
+   if(reading.Font.Size!=size){var old=ownedFont;ownedFont=new Font("Microsoft JhengHei UI",size);reading.Font=ownedFont;if(old!=null)old.Dispose();}
+   ResizeToContent();
   }
-  public void Open() {
-   var area = Screen.FromPoint(Cursor.Position).WorkingArea;
-   Location = new Point(Math.Max(area.Left, area.Right - Width - 12),
-                        Math.Max(area.Top, area.Bottom - Height - 12));
+  void ResizeToContent(){
+   if(IsDisposed)return;
+   int dpi; using(var g=CreateGraphics())dpi=(int)Math.Round(g.DpiX);
+   int pad=Math.Max(6,8*dpi/96), gap=Math.Max(2,3*dpi/96);
+   var lines=reading.Text.Replace("\r","").Split('\n');
+   var screen=Screen.FromControl(this).WorkingArea;
+   int limit=Math.Max(100,Math.Min(screen.Width-2*pad,480*dpi/96));
+   int width=Math.Min(limit,Math.Max(190*dpi/96,lines.Max(l=>TextRenderer.MeasureText(l,reading.Font).Width)+2*pad));
+   int inner=Math.Max(1,width-2*pad);
+   int rh=lines.Sum(line=>TextRenderer.MeasureText(line.Length==0?" ":line,reading.Font,new Size(inner,Int32.MaxValue),TextFormatFlags.WordBreak|TextFormatFlags.NoPrefix).Height);
+   int fh=TextRenderer.MeasureText(brand.Text,brand.Font).Height;
+   Size target=new Size(width,rh+fh+2*pad+gap);
+   if(ClientSize!=target)ClientSize=target;
+   reading.SetBounds(pad,pad,inner,rh); brand.SetBounds(pad,pad+rh+gap,inner,fh);
+  }
+  protected override void OnPaint(PaintEventArgs e){
+   base.OnPaint(e);using(var p=new Pen(dark?Color.FromArgb(72,77,87):Color.FromArgb(215,221,230)))e.Graphics.DrawRectangle(p,0,0,Math.Max(0,ClientSize.Width-1),Math.Max(0,ClientSize.Height-1));
+  }
+  protected override void Dispose(bool disposing){
+   if(disposing){if(ownedFont!=null){reading.Font=Font;ownedFont.Dispose();ownedFont=null;}brand.Font=Font;footerFont.Dispose();}
+   base.Dispose(disposing);
+  }
+  public void Reposition(){
+   var area=Screen.FromControl(this).WorkingArea;
+   Point p=new Point(Math.Max(area.Left,area.Right-Width-8),Math.Max(area.Top,area.Bottom-Height-6));
+   if(Location!=p)Location=p;
+  }
+  public void Open(){
+   var area=Screen.FromPoint(Cursor.Position).WorkingArea;
+   Location=new Point(Math.Max(area.Left,area.Right-Width-8),Math.Max(area.Top,area.Bottom-Height-6));
    Show();
   }
-  public void UpdateReadings(string rates, string system, string total) {
-   reading.Text = String.Join("\n", new string[] {rates,system,total}.Where(x=>!String.IsNullOrEmpty(x)).ToArray());
+  public void UpdateReadings(string rates,string system,string total){
+   string content=String.Join("\n",new[]{rates,system,total}.Where(x=>!String.IsNullOrEmpty(x)).ToArray());
+   if(reading.Text==content)return; reading.Text=content; ResizeToContent();
   }
  }
 
@@ -163,9 +189,9 @@ namespace WumetaxNetMonitor {
   bool quitting, updating, useBits, sampling;
   int interval = 2000;
   long lastSave;
-  bool panelEnabled, edgeMode = true, darkPanel = true, panelCpu = true, panelToday = false;
+  bool panelEnabled, edgeMode = true, darkPanel = false, panelCpu = true, panelToday = false;
   int panelOpacity = 100;
-  int mainFont = 9, panelFont = 9, mainColor = Color.FromArgb(24,48,36).ToArgb();
+  int mainFont = 9, panelFont = 9, mainColor = Color.FromArgb(31,41,55).ToArgb();
   bool embedMode, mainCompact, panelHorizontal, panelTips = true, swapRates, showUnitSpace = true;
   readonly TaskbarWidget taskbar = new TaskbarWidget();
   NetworkInterface[] activeCache = new NetworkInterface[0];
@@ -183,29 +209,37 @@ namespace WumetaxNetMonitor {
 
   readonly SystemUsage usage = new SystemUsage();
   readonly Label system = new Label();
+  readonly Label title = new Label(), firstCaption = new Label(), secondCaption = new Label(), firstValue = new Label(), secondValue = new Label();
+  readonly Panel firstCard = new Panel(), secondCard = new Panel();
+  readonly LinkLabel footer = Branding.Link();
+  readonly List<Button> actionButtons = new List<Button>();
+  Font statsFont, rateFont, captionFont;
   CornerPanel corner;
 
   public MonitorForm() {
    corner = new CornerPanel(ShowWindow); Icon = Branding.AppIcon; corner.Icon = Branding.AppIcon;
-   Text = "Wumetax Net Monitor"; ClientSize = new Size(420, 464);
-   FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false; StartPosition = FormStartPosition.CenterScreen;
-   Font = new Font("Microsoft JhengHei UI", 9F); BackColor = Color.FromArgb(246, 250, 247);
+   Text = "Wumetax Net Monitor"; AutoScaleMode=AutoScaleMode.None; ClientSize=new Size(388,365);
+   FormBorderStyle=FormBorderStyle.FixedSingle; MaximizeBox=false; StartPosition=FormStartPosition.CenterScreen;
+   Font=new Font("Microsoft JhengHei UI",9F); BackColor=Color.FromArgb(248,249,251);ForeColor=Color.FromArgb(31,41,55);
    LoadSettings();
-   var title = new Label { Text = "WUMETAX NET MONITOR", ForeColor = Color.FromArgb(40, 120, 76), Font = new Font(Font.FontFamily, 11, FontStyle.Bold), AutoSize = true, Location = new Point(15, 10) };
-   adapters.DropDownStyle = ComboBoxStyle.DropDownList; adapters.SetBounds(16, 38, 388, 26); adapters.SelectedIndexChanged += AdapterChanged;
-   speed.SetBounds(16, 70, 388, 54); speed.Font = new Font(Font.FontFamily, 13, FontStyle.Bold);
-   graph.SetBounds(16, 129, 388, 72);
-   totals.SetBounds(16, 207, 388, 66);
-   status.SetBounds(16, 284, 145, 24); status.ForeColor = Color.DimGray;
-   details.Text = "連線詳細資料"; details.SetBounds(260, 279, 144, 30); details.Click += ShowDetails;
-   export.Text = "匯出"; export.SetBounds(185, 279, 66, 30); export.Click += ExportCsv;
-   system.SetBounds(16, 318, 388, 24);
-   Controls.AddRange(new Control[] { title, adapters, speed, graph, totals, status, export, details, system });
-   AddButton("電腦硬體資訊", 16, 350, 188, delegate { HardwareReport.Open(this); });
-   AddButton("程序網路活動", 216, 350, 188, delegate { ProcessConnections.Open(this); });
-   AddButton("顯示設定", 16, 388, 188, delegate { ShowSettings(); });
-   AddButton("歷史流量", 216, 388, 188, delegate { ShowHistory(); });
-   var footer=Branding.Link(); footer.SetBounds(16,437,388,20); Controls.Add(footer);
+   if(mainColor==Color.FromArgb(24,48,36).ToArgb())mainColor=Color.FromArgb(31,41,55).ToArgb();
+   title.Text="即時網路";title.ForeColor=ForeColor;title.Font=new Font(Font.FontFamily,10,FontStyle.Bold);
+   adapters.DropDownStyle=ComboBoxStyle.DropDownList;adapters.FlatStyle=FlatStyle.Flat;adapters.BackColor=Color.White;adapters.SelectedIndexChanged+=AdapterChanged;
+   speed.Visible=false;speed.TextChanged+=delegate{UpdateRateCards();};
+   firstCard.BackColor=Color.White;secondCard.BackColor=Color.White;
+   foreach(var card in new[]{firstCard,secondCard})card.Paint+=delegate(object sender,PaintEventArgs e){var c=(Panel)sender;using(var pen=new Pen(Color.FromArgb(224,228,234)))e.Graphics.DrawRectangle(pen,0,0,Math.Max(0,c.Width-1),Math.Max(0,c.Height-1));};
+   firstCard.Controls.AddRange(new Control[]{firstCaption,firstValue});secondCard.Controls.AddRange(new Control[]{secondCaption,secondValue});
+   firstCaption.ForeColor=Color.FromArgb(14,115,102);secondCaption.ForeColor=Color.FromArgb(37,99,190);
+   status.ForeColor=Color.FromArgb(100,116,139);
+   details.Text="連線詳細";details.Click+=ShowDetails;StyleButton(details);
+   export.Text="匯出 CSV";export.Click+=ExportCsv;StyleButton(export);
+   footer.LinkColor=Color.FromArgb(100,116,139);footer.LinkBehavior=LinkBehavior.HoverUnderline;
+   Controls.AddRange(new Control[]{title,adapters,speed,firstCard,secondCard,graph,totals,status,export,details,system,footer});
+   AddButton("電腦硬體資訊",0,0,0,delegate{HardwareReport.Open(this);});
+   AddButton("程序網路活動",0,0,0,delegate{ProcessConnections.Open(this);});
+   AddButton("顯示設定",0,0,0,delegate{ShowSettings();});
+   AddButton("歷史流量",0,0,0,delegate{ShowHistory();});
+   speed.Text="上傳 —\n下載 —"; totals.Text="今日上傳 —　下載 —";system.Text="CPU —　記憶體 —";
    ApplyMainStyle();
 
    var menu = new ContextMenuStrip();
@@ -236,13 +270,61 @@ namespace WumetaxNetMonitor {
     if (!quitting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); return; }
     timer.Stop(); timer.Dispose(); taskbar.Dispose(); corner.Dispose(); Persist(); SaveSettings(); tray.Visible = false; tray.Dispose();
    };
-   timer.Interval = interval; timer.Tick += Tick; timer.Start(); Shown += delegate { ApplyPanel(); Tick(null, EventArgs.Empty); };
+   timer.Interval = interval; timer.Tick += Tick; timer.Start(); Shown += delegate { LayoutMain(); ApplyPanel(); Tick(null, EventArgs.Empty); };
   }
 
-  void AddButton(string label,int x,int y,int width,EventHandler click) {
-   var b = new Button {Text=label}; b.SetBounds(x,y,width,32); b.Click+=click; Controls.Add(b);
+  static void StyleButton(Button b){
+   b.FlatStyle=FlatStyle.Flat;b.FlatAppearance.BorderColor=Color.FromArgb(218,224,232);
+   b.FlatAppearance.MouseOverBackColor=Color.FromArgb(238,242,247);
+   b.FlatAppearance.MouseDownBackColor=Color.FromArgb(226,232,240);
+   b.BackColor=Color.White;b.ForeColor=Color.FromArgb(31,41,55);b.Cursor=Cursors.Hand;
   }
-  void ApplyMainStyle() { speed.ForeColor=Color.FromArgb(mainColor); totals.ForeColor=Color.FromArgb(mainColor); system.ForeColor=Color.FromArgb(mainColor); speed.Font=new Font("Microsoft JhengHei UI",Math.Min(16,mainFont+3),FontStyle.Bold); totals.Font=new Font("Microsoft JhengHei UI",mainFont); system.Font=new Font("Microsoft JhengHei UI",mainFont); }
+  void AddButton(string label,int x,int y,int width,EventHandler click){
+   var b=new Button{Text=label};StyleButton(b);b.Click+=click;Controls.Add(b);actionButtons.Add(b);
+  }
+  void UpdateRateCards(){
+   string[] lines=speed.Text.Split('\n');
+   for(int idx=0;idx<2;idx++){
+    var caption=idx==0?firstCaption:secondCaption;var value=idx==0?firstValue:secondValue;
+    string line=idx<lines.Length?lines[idx]:"—";int split=line.IndexOf(' ');
+    bool down=line.StartsWith("下載")||line.StartsWith("↓");
+    caption.Text=down?"↓ 下載":"↑ 上傳";caption.ForeColor=down?Color.FromArgb(37,99,190):Color.FromArgb(14,115,102);
+    value.Text=split>=0?line.Substring(split+1):line;
+   }
+  }
+  void ApplyMainStyle(){
+   var oldStats=statsFont;var oldRate=rateFont;var oldCaption=captionFont;
+   statsFont=new Font("Microsoft JhengHei UI",mainFont);
+   rateFont=new Font("Microsoft JhengHei UI",Math.Min(18,mainFont+5),FontStyle.Bold);
+   captionFont=new Font("Microsoft JhengHei UI",Math.Max(8,mainFont-1));
+   totals.Font=statsFont;system.Font=statsFont;firstValue.Font=rateFont;secondValue.Font=rateFont;firstCaption.Font=captionFont;secondCaption.Font=captionFont;footer.Font=captionFont;
+   speed.ForeColor=totals.ForeColor=system.ForeColor=firstValue.ForeColor=secondValue.ForeColor=Color.FromArgb(mainColor);
+   if(oldStats!=null)oldStats.Dispose();if(oldRate!=null)oldRate.Dispose();if(oldCaption!=null)oldCaption.Dispose();
+   UpdateRateCards();LayoutMain();
+  }
+  void LayoutMain(){
+   int dpi; using(var g=CreateGraphics())dpi=(int)Math.Round(g.DpiX);
+   Func<int,int> px=n=>Math.Max(1,n*dpi/96);
+   int width=px(mainFont>=12?440:384), pad=px(12), gap=px(7), inner=width-2*pad;
+   int y=pad; int titleHeight=TextRenderer.MeasureText(title.Text,title.Font).Height+px(2);
+   title.SetBounds(pad,y,inner,titleHeight);y+=titleHeight+gap;
+   adapters.SetBounds(pad,y,inner,Math.Max(px(25),adapters.PreferredHeight));y+=adapters.Height+gap;
+   int cardWidth=(inner-gap)/2, ch=TextRenderer.MeasureText("↑ 上傳",firstCaption.Font).Height,vh=TextRenderer.MeasureText("999.9 MB/s",firstValue.Font).Height;
+   int cardHeight=ch+vh+px(13);
+   firstCard.SetBounds(pad,y,cardWidth,cardHeight);secondCard.SetBounds(pad+cardWidth+gap,y,inner-cardWidth-gap,cardHeight);
+   foreach(var c in new[]{firstCaption,secondCaption})c.SetBounds(px(8),px(5),cardWidth-px(18),ch);
+   foreach(var v in new[]{firstValue,secondValue})v.SetBounds(px(8),px(6)+ch,cardWidth-px(18),vh);
+   y+=cardHeight+gap;
+   graph.SetBounds(pad,y,inner,px(66));y+=graph.Height+gap;
+   int rowHeight=TextRenderer.MeasureText("今日上傳 0.0 GB　下載 0.0 GB",statsFont).Height+px(2);
+   totals.SetBounds(pad,y,inner,rowHeight*(mainCompact?1:3));y+=totals.Height+px(4);
+   system.SetBounds(pad,y,inner,rowHeight);y+=rowHeight+gap;
+   int buttonH=px(29),bw=(inner-gap)/2;
+   export.SetBounds(pad,y,bw,buttonH);details.SetBounds(pad+bw+gap,y,inner-bw-gap,buttonH);y+=buttonH+px(5);
+   for(int k=0;k<actionButtons.Count;k++){actionButtons[k].SetBounds(pad+(k%2)*(bw+gap),y,bw,buttonH);if(k%2==1)y+=buttonH+px(5);}
+   int fh=TextRenderer.MeasureText(footer.Text,footer.Font).Height;status.SetBounds(pad,y,inner/2,fh+px(3));footer.SetBounds(pad+inner/2,y,inner-inner/2,fh+px(3));footer.TextAlign=ContentAlignment.MiddleRight;
+   ClientSize=new Size(width,y+fh+px(3)+pad);
+  }
   void ApplyPanel() { taskbar.Dispose(); corner.Configure(edgeMode,darkPanel,panelOpacity,panelCpu||panelToday); corner.SetReadingFont(panelFont); if(panelEnabled) { if (!embedMode || !taskbar.TryShow("↑ —   ↓ —",panelFont)) { if(!corner.Visible) corner.Open(); if(edgeMode) corner.Reposition(); } else corner.Hide(); } else corner.Hide(); }
   void ShowSettings() {
    using(var f=new Form { Text="設定選項 · WUMETAX",Icon=Branding.AppIcon,ClientSize=new Size(560,475),StartPosition=FormStartPosition.CenterParent,MinimumSize=new Size(500,420),Font=Font }) {
@@ -260,7 +342,7 @@ namespace WumetaxNetMonitor {
     var enable=Branding.Check(b,"啟用即時資訊面板",panelEnabled);
     var embed=Branding.Check(b,"嘗試真正嵌入工作列（實驗性，無空間時回退）",embedMode);
     var edge=Branding.Check(b,"回退面板貼齊工作區邊緣",edgeMode);
-    var dark=Branding.Check(b,"深色浮動面板（取消為淺色）",darkPanel);
+    var dark=Branding.Check(b,"深灰浮動面板（取消為白色）",darkPanel);
     var cpu=Branding.Check(b,"顯示 CPU / RAM（浮動面板）",panelCpu);
     var today=Branding.Check(b,"顯示今日流量（浮動面板）",panelToday);
     var horizontal=Branding.Check(b,"上傳／下載水平排列",panelHorizontal);

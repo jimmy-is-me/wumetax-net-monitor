@@ -182,6 +182,13 @@ namespace WumetaxNetMonitor {
     if(File.ReadAllText(p).Trim()!="second")return 4;
     if(!HardwareReport.Simplify("Capacity: 17179869184 | SMBIOSMemoryType: 26").Contains("16 GiB"))return 6;
     if(ProcessConnections.Simplify("chrome (PID 12) · 1 個端點\nTCP 192.168.0.1:1234 8.8.8.8:80 ESTABLISHED 12").Contains("192.168.0.1"))return 7;
+    using(var panel=new CornerPanel(delegate{})){
+     panel.Configure(true,false,100,false);panel.UpdateReadings("上傳 1.2 KB/s\n下載 3.4 MB/s","","");int small=panel.ClientSize.Height;
+     panel.UpdateReadings("上傳 1.2 KB/s\n下載 3.4 MB/s","CPU 12%   記憶體 15.6 GB (49%)","今日 ↑ 143.4 MB   ↓ 2.0 GB");
+     if(panel.ClientSize.Height<=small||panel.BackColor!=Color.White)return 8;
+     foreach(Control c in panel.Controls)if(c.Bottom>panel.ClientSize.Height||c.Right>panel.ClientSize.Width)return 9;
+     panel.Configure(true,true,100,true);if(panel.BackColor!=Color.FromArgb(36,39,46))return 10;
+    }
     return 0;
    }catch{return 5;}finally{try{Directory.Delete(root,true);}catch{}}
   }

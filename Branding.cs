@@ -12,9 +12,9 @@ using System.Reflection;
 [assembly: AssemblyCompany("WUMETAX / 末特數位科技有限公司")]
 [assembly: AssemblyProduct("Wumetax Net Monitor")]
 [assembly: AssemblyCopyright("Copyright © 2026 WUMETAX")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
-[assembly: AssemblyInformationalVersion("1.0.0")]
+[assembly: AssemblyVersion("1.0.1.0")]
+[assembly: AssemblyFileVersion("1.0.1.0")]
+[assembly: AssemblyInformationalVersion("1.0.1")]
 
 namespace WumetaxNetMonitor {
  static class Branding {
