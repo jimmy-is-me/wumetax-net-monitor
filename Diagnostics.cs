@@ -50,20 +50,24 @@ namespace WumetaxNetMonitor {
  static class ReportWindow {
   internal static void Copy(string text) { try { if(!String.IsNullOrEmpty(text))Clipboard.SetText(text); }catch { MessageBox.Show("剪貼簿暫時忙碌，請稍後再試。"); } }
   static int busy;
-  internal static void Open(Form owner,string title,Func<string> collect,Action extra=null,string extraLabel=null) {
-   using(var f=new Form {Text=title,StartPosition=FormStartPosition.CenterParent,ClientSize=new Size(720,480),MinimumSize=new Size(500,320),Font=owner.Font}) {
-    var box=new TextBox {Dock=DockStyle.Fill,ReadOnly=true,Multiline=true,ScrollBars=ScrollBars.Both,WordWrap=false,Text="準備讀取資料…"};
+  internal static void Open(Form owner,string title,Func<string> collect,Action extra=null,string extraLabel=null,Func<string,string> simplify=null,bool privateEndpoints=false) {
+   using(var f=new Form {Text=title,Icon=Branding.AppIcon,StartPosition=FormStartPosition.CenterParent,ClientSize=new Size(720,480),MinimumSize=new Size(500,320),Font=owner.Font}) {
+    var box=new TextBox {Dock=DockStyle.Fill,ReadOnly=true,Multiline=true,ScrollBars=ScrollBars.Vertical,WordWrap=true,Text="準備讀取資料…",BackColor=Color.White};
+    string raw="",simple="";
+    var mode=new ComboBox{Dock=DockStyle.Top,DropDownStyle=ComboBoxStyle.DropDownList};mode.Items.AddRange(new object[]{"簡易資訊（推薦）","AI／工程師完整報告"});mode.SelectedIndex=0;mode.Enabled=false;
+    mode.SelectedIndexChanged+=delegate{box.WordWrap=mode.SelectedIndex==0;box.ScrollBars=mode.SelectedIndex==0?ScrollBars.Vertical:ScrollBars.Both;box.Text=mode.SelectedIndex==0?simple:raw;box.Select(0,0);};
     var bar=new FlowLayoutPanel {Dock=DockStyle.Bottom,Height=44,Padding=new Padding(4)};
     var refresh=new Button {Text="重新整理",Width=110,Height=30};
-    var copy=new Button {Text="複製報告",Width=110,Height=30,Enabled=false};copy.Click+=delegate{Copy(box.Text);};
-    bar.Controls.AddRange(new Control[]{refresh,copy});
+    var copy=new Button {Text="複製簡易資訊",Width=120,Height=30,Enabled=false};copy.Click+=delegate{Copy(simple);};
+    var tech=new Button {Text="複製給 AI／工程師",Width=153,Height=30,Enabled=false};tech.Click+=delegate{if(!privateEndpoints||MessageBox.Show("完整報告包含本機及遠端 IP / 連接埠，確定複製？","隱私提醒",MessageBoxButtons.YesNo)==DialogResult.Yes)Copy(raw);};
+    bar.Controls.AddRange(new Control[]{refresh,copy,tech});
     if(extra!=null){var button=new Button {Text=extraLabel,Width=165,Height=30};button.Click+=delegate{extra();};bar.Controls.Add(button);}
-    f.Controls.Add(box);f.Controls.Add(bar);
+    f.Controls.Add(box);f.Controls.Add(mode);f.Controls.Add(bar);
     bool running=false;
     EventHandler load=async delegate {
-     if(running)return; if(System.Threading.Interlocked.CompareExchange(ref busy,1,0)!=0){box.Text="另一個系統查詢尚未完成，請稍後重試。";return;} running=true;refresh.Enabled=false;copy.Enabled=false;box.Text="讀取中…";
+     if(running)return; if(System.Threading.Interlocked.CompareExchange(ref busy,1,0)!=0){box.Text="另一個系統查詢尚未完成，請稍後重試。";return;} running=true;refresh.Enabled=false;copy.Enabled=false;tech.Enabled=false;mode.Enabled=false;box.Text="讀取中…";
      // Do not start another request if the underlying WMI provider is slow.
-     try { var result=await Task.Run(collect); if(!f.IsDisposed){box.Text=result;box.Select(0,0);copy.Enabled=true;} }
+     try { var result=await Task.Run(collect); if(!f.IsDisposed){raw=result;simple=simplify==null?result:simplify(result);box.Text=mode.SelectedIndex==0?simple:raw;box.Select(0,0);copy.Enabled=true;tech.Enabled=true;mode.Enabled=true;} }
      catch {if(!f.IsDisposed)box.Text="無法讀取資料，請稍後再試。";}
      finally {System.Threading.Interlocked.Exchange(ref busy,0);running=false;if(!f.IsDisposed)refresh.Enabled=true;}
     };
@@ -73,7 +77,32 @@ namespace WumetaxNetMonitor {
   }
  }
  static class HardwareReport {
-  internal static void Open(Form parent) { ReportWindow.Open(parent,"電腦資訊／複製給 AI",Collect); }
+  internal static void Open(Form parent) { ReportWindow.Open(parent,"電腦硬體資訊",Collect,null,null,Simplify); }
+  static readonly Dictionary<string,string> Titles=new Dictionary<string,string>{
+   {"Manufacturer","品牌"},{"Model","型號"},{"TotalPhysicalMemory","總記憶體"},{"SystemType","系統類型"},{"Caption","作業系統"},{"Version","版本"},{"BuildNumber","組建"},{"OSArchitecture","架構"},{"Product","主機板型號"},{"SMBIOSBIOSVersion","BIOS 版本"},{"Name","名稱"},{"NumberOfCores","核心數"},{"NumberOfLogicalProcessors","執行緒數"},{"MaxClockSpeed","最高時脈 (MHz)"},{"SocketDesignation","CPU 插槽"},{"PartNumber","料號"},{"Capacity","容量"},{"Speed","標示速度"},{"ConfiguredClockSpeed","實際設定速度"},{"SMBIOSMemoryType","記憶體類型"},{"DeviceLocator","插槽位置"},{"MemoryDevices","記憶體插槽數"},{"MaxCapacity","韌體最大容量 (KB)"},{"MaxCapacityEx","韌體最大容量 (KB)"},{"DriverVersion","驅動版本"},{"InterfaceType","介面"},{"MediaType","媒體類型"},{"Size","容量"},{"FirmwareRevision","韌體版本"},{"FriendlyName","磁碟名稱"},{"BusType","連接介面"},{"HealthStatus","健康狀態"}};
+  internal static string Simplify(string raw){
+   var b=new StringBuilder("電腦硬體資訊\r\n可用插槽與相容性須另查原廠規格。\r\n");
+   bool physical=false;
+   foreach(var line in raw.Split('\n')){
+    var l=line.Trim(); if(l.Length==0||l.StartsWith("WUMETAX")||l.StartsWith("請依上述"))continue;
+    if(l.StartsWith("【")){physical=l.StartsWith("【實體磁碟");b.AppendLine();b.AppendLine(l.Replace("（容量以 bytes 顯示）",""));continue;}
+    foreach(var seg in l.Split(new[]{" | "},StringSplitOptions.None)){
+     int i=seg.IndexOf(": ");if(i<0){b.AppendLine(seg);continue;}
+     string key=seg.Substring(0,i),value=seg.Substring(i+2),name;long n;
+     if(!Titles.TryGetValue(key,out name))name=key;
+     if(long.TryParse(value,out n)){
+      if(key=="Size"||key=="Capacity"||key=="TotalPhysicalMemory")value=(n/1073741824d).ToString("0.##")+" GiB";
+      else if(key=="MaxCapacity"||key=="MaxCapacityEx")value=(n/1048576d).ToString("0.##")+" GiB";
+      else if(key=="SMBIOSMemoryType")value=n==26?"DDR4":n==34?"DDR5":n==24?"DDR3":"未辨識 ("+n+")";
+      else if(key=="BusType")value=n==11?"SATA":n==17?"NVMe":n==7?"USB":n==8?"RAID":n==3?"ATA":"系統代碼 "+n;
+      else if(key=="MediaType"&&physical)value=n==3?"HDD":n==4?"SSD":n==5?"SCM":"未知";
+      else if(key=="HealthStatus"&&physical)value=n==0?"正常":n==1?"警告":n==2?"異常":"未知";
+     }
+     b.AppendLine(name+"："+value);
+    }
+   }
+   return b.ToString();
+  }
   static string TextValue(ManagementBaseObject obj,string field) {
    try { object v=obj[field]; if(v==null)return "未知"; var a=v as Array; if(a!=null)return String.Join(", ",a.Cast<object>().Select(x=>Convert.ToString(x)).ToArray());return Convert.ToString(v,CultureInfo.InvariantCulture); }catch{return "未知";}
   }
@@ -111,7 +140,12 @@ namespace WumetaxNetMonitor {
   }
  }
  static class ProcessConnections {
-  internal static void Open(Form parent) {ReportWindow.Open(parent,"程序網路連線（非流量速率）",Collect,OpenResourceMonitor,"開啟 Windows 資源監視器");}
+  internal static void Open(Form parent) {ReportWindow.Open(parent,"程序網路連線（非流量速率）",Collect,OpenResourceMonitor,"開啟 Windows 資源監視器",Simplify,true);}
+  internal static string Simplify(string raw){
+   var b=new StringBuilder("程序網路活動（依端點數排序，並非傳輸速度）\r\n\r\n此清單不顯示 IP / 連接埠。要查看哪個程式正在上傳或下載，請開啟 Windows 資源監視器的網路頁。\r\n\r\n");
+   foreach(var line in raw.Split('\n')){var l=line.Trim();if(l.Contains(" (PID ")&&l.Contains(" 個端點"))b.AppendLine(l);else if(l.Contains("逾時")||l.Contains("未取得"))b.AppendLine(l);}
+   return b.ToString();
+  }
   static void OpenResourceMonitor(){try{Process.Start(Path.Combine(Environment.SystemDirectory,"resmon.exe"));}catch{MessageBox.Show("無法開啟 Windows 資源監視器。");}}
   static string Collect(){
    var b=new StringBuilder("TCP/UDP 連線快照（全部網卡）。連線存在不代表正在傳輸；以下不推算各程序的上下傳速率。\r\n如需查看即時程序傳送/接收 B/s，請開啟 Windows 資源監視器 → 網路。\r\n複製前注意端點 IP 可能含私人資訊。\r\n\r\n");
@@ -146,6 +180,8 @@ namespace WumetaxNetMonitor {
     string p=Path.Combine(root,"daily","2026-12-23","test.txt");
     Storage.AtomicLines(p,new[]{"first"});Storage.AtomicLines(p,new[]{"second"});
     if(File.ReadAllText(p).Trim()!="second")return 4;
+    if(!HardwareReport.Simplify("Capacity: 17179869184 | SMBIOSMemoryType: 26").Contains("16 GiB"))return 6;
+    if(ProcessConnections.Simplify("chrome (PID 12) · 1 個端點\nTCP 192.168.0.1:1234 8.8.8.8:80 ESTABLISHED 12").Contains("192.168.0.1"))return 7;
     return 0;
    }catch{return 5;}finally{try{Directory.Delete(root,true);}catch{}}
   }
