@@ -16,7 +16,7 @@ Windows 繁體中文網路流量小工具。即時查看選定網卡的上傳與
 
 ## v1.0.0
 
-- 全新 WUMETAX 綠色雙箭頭圖示：應用程式 EXE、視窗與系統匣使用一致的多尺寸圖示。
+- WUMETAX LAB 深藍與薄荷綠 W 圖示：應用程式 EXE、視窗與系統匣使用一致的多尺寸圖示。
 - EXE 的公司資訊、產品名稱、版本及版權為 WUMETAX；這是檔案中繼資料，**不是受信任 Authenticode 數位簽章**。本版本未簽章，SmartScreen 仍可能提醒。請勿關閉 Windows 防護。
 - 下載一般 ZIP 可保留原本 AppData 設定；另有 Portable ZIP，包含 portable.flag，設定及資料寫入執行檔旁的 WumetaxNetMonitor-data 資料夾。可直接解壓執行，免安裝。便攜版也可能出現 SmartScreen。
 - 主視窗及浮動面板提供 Powered by Wumetax 連結至 https://wumetax.com/。
